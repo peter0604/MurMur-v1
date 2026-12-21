@@ -22,14 +22,16 @@ open /Applications/Murmur.app; sleep 5
 [ "$(pgrep -f 'python -m murmur' | wc -l)" -eq 1 ] && ok "a second click does not start a second one" || fail "second click"
 
 T="$(mktemp -d)"
-say -o "$T/a.aiff" "Welcome to the lecture. Today we talk about sovereignty and the balance of power. In sixteen forty eight, the Peace of Westphalia ended the Thirty Years War. This will be on the final exam, so please remember it."
-afconvert -f m4af -d aac "$T/a.aiff" "$T/a.m4a" # the format of iPhone voice memos
+curl -fsSL -o "$T/a.wav" https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/samples/jfk.wav # 11 s of Kennedy's 1961 speech
+afconvert -f m4af -d aac "$T/a.wav" "$T/a.m4a" # the format of iPhone voice memos
+afinfo "$T/a.m4a" | grep -i duration
 ID="$(ask -X POST --data-binary "@$T/a.m4a" "$API/files?name=Lecture%201.m4a&settings=%7B%22speakers%22%3A%22auto%22%7D" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
-for _ in $(seq 120); do S="$(field "$ID" status)"; [ "$S" = done ] || [ "$S" = error ] && break; sleep 1; done
+for _ in $(seq 120); do S="$(field "$ID" status)"; if [ "$S" = done ] || [ "$S" = error ]; then break; fi; sleep 1; done
+ask "$API/files/$ID"; echo
 TEXT="$HOME/Murmur/Transcripts/Lecture 1.txt"
-[ "$S" = done ] || fail "transcribing: $S $(field "$ID" stage)"
+[ "$S" = done ] && [ -s "$TEXT" ] || fail "an iPhone-style recording is transcribed"
 cat "$TEXT"
-for word in lecture sovereignty "balance of power" Westphalia "final exam"; do grep -qi "$word" "$TEXT" || fail "the transcript has \"$word\""; done
+for word in "fellow Americans" "ask not" "your country"; do grep -qi "$word" "$TEXT" || fail "the transcript has \"$word\""; done
 ok "an iPhone-style recording is transcribed"
 
 bash < install.sh >/dev/null || fail "update while Murmur is open"
