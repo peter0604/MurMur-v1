@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Murmur Transcribe</title>
+<style>
+/* VOICE: friendly, native tablet-app feel for a student's lecture tool
+   IDEA: a split-view tablet app: sidebar with a large app title, inset grouped white lists on a light grey ground
+   PICTURE: the file list as a white grouped card; the transcript as a white sheet with its player bar
+   COLOUR and TYPE: light grey ground #f2f2f7, white cards, system blue for actions, green for done, red for delete;
+   the orange dot stays the logo. System font, large bold titles
+   LAYOUT: fixed sidebar (title, Shortcuts, Folders, How it works) + detail area; stacked on phones; no motion */
+:root{color-scheme:light;--bg:#f2f2f7;--card:#fff;--ink:#000;--ink2:#3c3c43;--mute:#8a8a8e;--sep:#d8d8dc;--fill:rgba(118,118,128,.12);--fill2:rgba(118,118,128,.2);--blue:#007aff;--blue-d:#0062cc;--green:#34c759;--red:#ff3b30;--logo:#e0583a;--side:270px;--shadow:0 1px 2px rgba(0,0,0,.04),0 2px 10px rgba(0,0,0,.04)}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg)}
+body{margin:0;color:var(--ink);font:400 16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",Inter,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+b,strong{font-weight:600}
+h1,h2,h3,h4{font-weight:700}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;transition:background-color .08s linear,color .08s linear}
+:focus-visible{outline:3px solid rgba(0,122,255,.45);outline-offset:2px}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.hidden{display:none!important}
+
+/* app title (sits at the top of the sidebar on wide screens) */
+header{position:fixed;top:0;left:0;width:var(--side);z-index:31;padding:26px 22px 10px;background:var(--bg)}
+.logo{display:flex;align-items:center;gap:11px;font-weight:700;font-size:32px;letter-spacing:-.02em;line-height:1.1}
+.logo i{width:14px;height:14px;border-radius:50%;background:var(--logo)}
+header nav{position:fixed;left:0;bottom:0;width:var(--side);padding:12px 14px 18px;background:var(--bg);border-right:1px solid var(--sep)}
+header nav button{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:var(--blue);font-size:16px;padding:9px 10px;border-radius:10px}
+header nav button:hover{background:var(--fill)}
+
+/* sidebar */
+.wrap{padding:30px 36px 120px calc(var(--side) + 36px)}
+.rail{position:fixed;top:84px;left:0;bottom:66px;width:var(--side);padding:8px 14px 16px;overflow-y:auto;background:var(--bg);border-right:1px solid var(--sep)}
+header::after{content:"";position:absolute;top:0;right:0;bottom:0;border-right:1px solid var(--sep)}
+.panel{display:flex;flex-direction:column;gap:2px}
+.panel h4{margin:18px 10px 6px;font-size:20px;letter-spacing:-.01em}
+.panel h4:first-child{margin-top:4px}
+.navitem{display:flex;align-items:center;gap:11px;width:100%;min-height:44px;border:0;background:none;border-radius:12px;padding:0 12px;text-align:left;font-size:17px;color:var(--ink)}
+.navitem svg{width:21px;height:21px;color:var(--blue)}
+.navitem:hover{background:var(--fill)}
+.navitem.on{background:var(--blue);color:#fff;font-weight:600}
+.navitem.on svg{color:#fff}
+/* folder rows come from the script with a text marker in front: hide it and draw a folder icon instead */
+#folderList .navitem{display:block;line-height:44px;padding-left:40px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:no-repeat 12px center/21px 21px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23007aff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z'/%3E%3C/svg%3E")}
+#folderList .navitem::first-letter{font-size:0}
+#folderList .navitem:hover{background-color:var(--fill)}
+#folderList .navitem.on{background-color:var(--blue);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z'/%3E%3C/svg%3E")}
+
+/* main: large title + toolbar */
+.main{max-width:1080px}
+.mhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:20px}
+.mhead h1{font-size:34px;line-height:1.1;margin:0 auto 0 0;letter-spacing:-.02em}
+.icon{width:40px;height:40px;border-radius:50%;border:0;background:var(--fill);display:inline-grid;place-items:center;color:var(--blue)}
+.icon:hover{background-color:var(--fill2)}
+.btn{min-height:42px;border-radius:12px;border:0;background:var(--blue);color:#fff;font-weight:600;font-size:16px;padding:0 18px;display:inline-flex;align-items:center;gap:8px;justify-content:center}
+.btn:hover{background:var(--blue-d)}
+.btn svg{width:19px;height:19px}
+.btn.ghost{background:var(--fill);color:var(--blue)}
+.btn.ghost:hover{background:var(--fill2)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.back{min-height:34px;padding:0 14px 0 8px;margin-bottom:16px;background:none;color:var(--blue);font-weight:400;font-size:17px}
+.btn.back:hover{background:var(--fill)}
+#search{display:none;width:260px;height:40px;border:0;border-radius:11px;padding:0 12px 0 36px;font-size:16px;background:var(--fill) no-repeat 11px center/17px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8a8e' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E")}
+#search.on{display:block}
+#search::placeholder,::placeholder{color:var(--mute)}
+
+/* file list: inset grouped card */
+.bulk{display:none;gap:8px;padding:8px 10px 8px 16px;margin-bottom:12px;background:var(--card);border-radius:14px;box-shadow:var(--shadow);align-items:center;font-size:15px;flex-wrap:wrap}
+.bulk.on{display:flex}
+.bulk .btn{min-height:34px;font-size:15px}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:16px;background:var(--card);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
+th{font-size:13px;font-weight:400;color:var(--mute);text-align:left;padding:0 14px;height:40px;border-bottom:1px solid var(--sep);text-transform:uppercase;letter-spacing:.02em}
+td{padding:0 14px;height:56px;border-bottom:1px solid var(--sep);vertical-align:middle}
+tr.row:last-child td{border-bottom:0}
+tr.row:hover td{background:#f8f8fa}
+td.name button{background:none;border:0;padding:0;text-align:left;color:var(--ink);font-size:17px}
+td.name button:hover{color:var(--blue)}
+td.hide-sm{color:var(--mute);white-space:nowrap;font-size:15px}
+/* round selection circles for list rows */
+table .chk,#expFormats .chk{appearance:none;-webkit-appearance:none;width:22px;height:22px;margin:0;border-radius:50%;border:1.6px solid #c7c7cc;background:#fff;vertical-align:middle;cursor:pointer}
+table .chk:checked,#expFormats .chk:checked{border-color:var(--blue);background:var(--blue) no-repeat center/13px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E")}
+.st{display:flex;align-items:center;gap:9px;white-space:nowrap;font-size:14px;color:var(--mute)}
+.dot{width:22px;height:22px;border-radius:50%;background:var(--green);display:grid;place-items:center;color:#fff}
+.dot svg{width:13px;height:13px;stroke-width:3}
+.dot.err{background:var(--red);font-size:13px;font-weight:700}
+.pz{width:28px;height:28px;margin-left:8px;border:0;border-radius:50%;background:var(--fill);display:grid;place-items:center;cursor:pointer;flex:none;padding:0}
+.pz svg{width:14px;height:14px;fill:none;stroke:var(--ink);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.pz.go{background:var(--blue)}.pz.go svg{fill:#fff;stroke:#fff;stroke-width:1.5}
+.pz:hover{filter:brightness(.95)}
+.mini.paused b{background:#ff9500}
+.errtxt{display:flex;flex-direction:column;min-width:0;max-width:260px}
+.errtxt b{font-weight:500}
+.errtxt small{color:var(--red);font-size:12px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.mini{width:80px;height:5px;border-radius:3px;background:#e5e5ea;overflow:hidden}
+.mini b{display:block;height:100%;background:var(--blue)}
+[data-menu]{font-size:0;color:transparent;background:transparent no-repeat center/24px 24px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23007aff' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9.2'/%3E%3Cpath stroke-width='2.6' d='M8 12h.01M12 12h.01M16 12h.01'/%3E%3C/svg%3E")}
+[data-menu]:hover{background-color:var(--fill)}
+.empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:70px 20px;margin-top:12px;text-align:center;color:var(--mute);font-size:15px;background:var(--card);border-radius:18px;box-shadow:var(--shadow)}
+.empty svg{width:36px;height:36px;stroke-width:1.6;color:var(--blue)}
+.empty b{font-weight:600;color:var(--ink2)}
+
+/* popover menu */
+.menu{position:fixed;z-index:50;background:rgba(255,255,255,.98);border-radius:14px;padding:0;min-width:230px;overflow:hidden;box-shadow:0 0 0 .5px rgba(0,0,0,.12),0 10px 34px rgba(0,0,0,.14)}
+.menu button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;width:100%;min-height:44px;border:0;border-bottom:1px solid #e5e5ea;background:none;padding:6px 16px;font-size:17px;text-align:left;color:var(--ink)}
+.menu button:last-child{border-bottom:0}
+.menu button:hover{background:#f2f2f7}
+.menu [data-m=delete]{color:var(--red)}
+.menu small{color:var(--mute);font-size:13px}
+
+/* sheets and alerts */
+dialog{border:0;border-radius:20px;padding:0;background:var(--card);color:var(--ink);width:min(520px,94vw);max-height:92vh;box-shadow:0 20px 60px rgba(0,0,0,.18)}
+dialog::backdrop{background:rgba(0,0,0,.28)}
+.dh{display:flex;align-items:center;justify-content:center;position:relative;padding:20px 56px 6px;font-weight:600;font-size:18px}
+.dh .x{position:absolute;right:14px;top:14px;width:30px;height:30px;background:var(--fill);color:var(--mute)}
+.dh .x svg{width:14px;height:14px;stroke-width:2.6}
+.db{padding:12px 22px 22px;display:flex;flex-direction:column;gap:12px}
+label.lab{font-size:13px;font-weight:400;color:var(--mute);text-transform:uppercase;letter-spacing:.02em;display:flex;justify-content:space-between;align-items:center;margin:4px 4px -4px}
+.drop{border:1.5px dashed #c7c7cc;border-radius:16px;background:#f9f9fb;padding:22px;text-align:center;font-size:14px;color:var(--mute);display:flex;flex-direction:column;align-items:center;gap:8px}
+.drop.over{border-color:var(--blue);background:rgba(0,122,255,.06)}
+.drop strong{font-size:18px;font-weight:700;color:var(--ink)}
+.drop .or{font-size:13px}
+.drop .file{color:var(--ink);font-weight:600;word-break:break-all}
+select.f,input.f,textarea.f{width:100%;min-height:44px;border:0;border-radius:11px;padding:10px 12px;background:var(--fill);font-size:17px}
+textarea.f{height:auto;resize:vertical}
+select.f{height:44px;padding:0 12px}
+#vocabNote{margin-top:-6px;padding:0 4px}
+.more{background:none;border:0;color:var(--blue);font-size:15px;align-self:center;min-height:36px;border-radius:10px;padding:0 12px}
+.more:hover{background:var(--fill)}
+.opt{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-direction:row-reverse;font-size:17px;font-weight:400;background:#f9f9fb;border-radius:12px;padding:10px 12px}
+.opt > span{flex:1}
+.opt small{display:block;color:var(--mute);font-size:13px}
+/* switches for on/off settings */
+.opt .chk,#showTs{appearance:none;-webkit-appearance:none;flex:none;width:51px;height:31px;margin:0;border-radius:16px;cursor:pointer;background:radial-gradient(circle at 15.5px 50%,#fff 12.5px,rgba(0,0,0,.08) 13.5px,transparent 14.5px) #e9e9ea}
+.opt .chk:checked,#showTs:checked{background:radial-gradient(circle at calc(100% - 15.5px) 50%,#fff 12.5px,rgba(0,0,0,.08) 13.5px,transparent 14.5px) var(--green)}
+#expFormats .opt{flex-direction:row;justify-content:flex-start}
+.note{font-size:13px;color:var(--mute)}
+.warn{font-size:15px;background:#fff4f2;border-radius:12px;padding:10px 12px;color:var(--ink2)}
+.live{min-height:110px;max-height:220px;overflow:auto;background:#f9f9fb;border-radius:14px;padding:14px;font-size:17px}
+.live .p{color:var(--mute)}
+.rec{display:inline-flex;align-items:center;gap:8px;font-size:15px;color:var(--mute)}
+.rec i{width:10px;height:10px;border-radius:50%;background:#c7c7cc}
+.rec.on{color:var(--ink)}
+.rec.on i{background:var(--logo)}
+.aiout{white-space:pre-wrap;font-size:15px;background:#f9f9fb;border-radius:12px;padding:12px;max-height:50vh;overflow:auto}
+/* delete confirmation: alert style, buttons side by side under a hairline */
+#dConfirm{width:min(320px,90vw);border-radius:16px;text-align:center}
+#dConfirm .dh{padding:20px 18px 2px;font-size:17px}
+#dConfirm .db{padding:4px 0 0;gap:14px}
+#dConfirm #cfText{padding:0 18px;font-size:14px;color:var(--ink2)}
+#dConfirm .db > div:last-child{gap:0!important;border-top:1px solid var(--sep)}
+#dConfirm .btn{flex:1;min-height:46px;border-radius:0;background:none;color:var(--blue);font-weight:400;font-size:17px}
+#dConfirm .btn:hover{background:#f2f2f7}
+#dConfirm #cfOk{color:var(--red);font-weight:600;border-left:1px solid var(--sep)}
+
+/* transcript view */
+.tv{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:26px;padding:30px 36px 150px calc(var(--side) + 36px);max-width:calc(1240px + var(--side))}
+.paper{background:var(--card);border-radius:20px;box-shadow:var(--shadow);padding:22px clamp(20px,3vw,40px) 30px}
+.paper h1{font-size:30px;margin:0;line-height:1.15;letter-spacing:-.02em}
+.paper .meta{color:var(--mute);font-size:15px;margin:6px 0 22px}
+.sec{margin-bottom:20px}
+.sec h3{font-size:13px;font-weight:600;margin:0 0 4px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em}
+.sec p{margin:0;font-size:18px;line-height:1.7}
+.seg{border-radius:4px}
+.seg.cur{background:rgba(0,122,255,.14)}
+.ts{font-size:13px;color:var(--mute);cursor:pointer;white-space:nowrap}
+.ts:hover{color:var(--blue)}
+.hide-ts .ts{display:none}
+.editing .seg{outline:1px dashed #c7c7cc;cursor:text}
+/* actions: inset grouped lists */
+.side{display:flex;flex-direction:column;align-self:start;position:sticky;top:24px}
+.side h4{margin:18px 14px 7px;font-size:13px;font-weight:400;color:var(--mute);text-transform:uppercase;letter-spacing:.02em}
+.side h4:first-child{margin-top:0}
+.side button{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;text-align:left;border:0;background:var(--card);padding:11px 16px;font-size:17px;min-height:46px;color:var(--blue);border-top:1px solid #e5e5ea}
+.side h4 + button{border-top:0;border-radius:14px 14px 0 0}
+.side button:has(+ h4),.side button:last-child{border-radius:0 0 14px 14px}
+.side h4 + button:has(+ h4){border-radius:14px}
+.side button:hover{background:#f8f8fa}
+.side small{width:100%;color:var(--mute);font-size:13px;margin-top:-4px}
+.side [data-act=toggleTs]{color:var(--ink);flex-direction:row-reverse;justify-content:space-between}
+.side [data-act=delete]{color:var(--red)}
+.player{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.86);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-top:1px solid var(--sep);padding:8px 20px 12px;display:flex;flex-direction:column;align-items:center;gap:2px;z-index:40}
+.player .t{font-weight:600;font-size:14px}
+.pc{display:flex;align-items:center;gap:14px;width:min(760px,100%)}
+#plPlay{width:42px;height:42px;background:var(--blue);color:#fff}
+#plPlay:hover{background:var(--blue-d)}
+.pc input[type=range]{flex:1;accent-color:var(--blue)}
+.pc .vol{flex:0 0 100px}
+.pc .time{font-size:13px;color:var(--mute);white-space:nowrap;font-variant-numeric:tabular-nums}
+.speed{height:34px;border:0;border-radius:9px;background:var(--fill);font-size:14px;padding:0 8px;color:var(--blue)}
+.toast{position:fixed;left:50%;bottom:110px;transform:translateX(-50%);background:var(--card);color:var(--ink);padding:12px 18px;border-radius:16px;font-size:15px;font-weight:600;z-index:99;opacity:0;pointer-events:none;box-shadow:0 0 0 .5px rgba(0,0,0,.08),0 8px 28px rgba(0,0,0,.14)}
+.toast.on{opacity:1}
+
+/* exam hints */
+.hints{background:#fff8e1;border-radius:16px;padding:14px 16px 16px;margin:0 0 24px}
+.hh{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hh b{font-size:17px}
+.hh .btn{margin-left:auto;min-height:32px;font-size:14px;padding:0 14px;background:rgba(0,0,0,.06)}
+.hchips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 12px}
+.chip{border:0;border-radius:999px;padding:5px 12px;font-size:14px;background:rgba(0,0,0,.06);color:var(--ink)}
+.chip:hover{background:rgba(0,0,0,.1)}
+.chip.on{background:var(--ink);color:#fff}
+.hlist{display:flex;flex-direction:column;max-height:320px;overflow:auto;border-radius:12px;background:#fff}
+.hrow{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:10px;align-items:baseline;text-align:left;border:0;border-bottom:1px solid #eee;background:none;padding:10px 12px;font-size:15px;color:var(--ink)}
+.hrow:last-child{border-bottom:0}
+.hrow:hover{background:#f8f8fa}
+.htime{color:var(--blue);font-variant-numeric:tabular-nums}
+.tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;color:#fff;white-space:nowrap;justify-self:start}
+.tag-exam{background:var(--red)}.tag-key{background:#ff9500}.tag-list{background:#af52de}.tag-def{background:var(--green)}.tag-date{background:var(--blue)}.tag-q{background:#30b0c7}
+.seg.hint{background:rgba(255,204,0,.3)}
+.seg.hint.cur,.seg.cur{background:rgba(0,122,255,.14)}
+@media(max-width:600px){.hrow{grid-template-columns:auto minmax(0,1fr)}.hrow .htext{grid-column:1/-1}}
+
+/* account copy, speaker names, merge */
+.sync{margin:14px 10px 0;font-size:13px;color:var(--mute);display:flex;align-items:center;gap:7px}
+.sync::before{content:"";width:8px;height:8px;border-radius:50%;background:#c7c7cc;flex:none}
+.sync.ok::before{background:var(--green)}
+.sync.busy::before{background:#ff9500}
+.spk{border:0;background:none;padding:2px 6px;margin-left:-6px;border-radius:6px;font:inherit;color:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer}
+.spk:hover{background:var(--fill);color:var(--blue)}
+.spk.auto{text-decoration:underline dotted;text-underline-offset:3px}
+.mlist{display:flex;flex-direction:column;background:#f9f9fb;border-radius:12px;overflow:hidden}
+.mrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #e5e5ea}
+.mrow:last-child{border-bottom:0}
+.mnum{width:24px;height:24px;border-radius:50%;background:var(--blue);color:#fff;font-size:13px;font-weight:600;display:grid;place-items:center;flex:none}
+.mname{flex:1;font-size:16px}
+.mname small{display:block;color:var(--mute);font-size:13px}
+.mrow .icon{width:34px;height:34px}
+.mrow .icon:disabled{opacity:.3;cursor:default}
+
+/* phones: stacked */
+@media(max-width:760px){
+  header{position:sticky;width:auto;display:flex;align-items:center;padding:14px 16px;border-bottom:1px solid var(--sep);background:rgba(242,242,247,.92);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+  header::after{display:none}
+  .logo{font-size:24px}
+  header nav{position:static;width:auto;margin-left:auto;padding:0;border:0;background:none}
+  header nav button{padding:6px 8px;width:auto}
+  .wrap{padding:16px 16px 120px}
+  .rail{position:static;width:auto;padding:0;margin-bottom:18px;border:0;background:none;overflow:visible}
+  .panel{background:var(--card);border-radius:16px;padding:8px;box-shadow:var(--shadow)}
+  .panel h4{font-size:17px;margin:10px 10px 4px}
+  .tv{grid-template-columns:minmax(0,1fr);padding:16px 16px 150px}
+  .side{position:static}
+  .mhead h1{font-size:28px}
+  .hide-sm{display:none}
+  #search{width:100%;order:5}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><i></i>Murmur</div>
+  <nav><button data-act="faq"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>How it works</button></nav>
+</header>
+
+<div id="listView" class="wrap">
+  <aside class="rail">
+    <div class="panel">
+      <h4>Shortcuts</h4>
+      <button class="navitem on" data-folder=""><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Recent files</button>
+      <h4>Folders</h4>
+      <div id="folderList"></div>
+      <button class="navitem" data-act="newFolder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>New folder</button>
+      <div class="sync off" id="syncState">Only on this device</div>
+    </div>
+  </aside>
+  <section class="main">
+    <div class="mhead">
+      <h1 id="viewTitle">Recent files</h1>
+      <input id="search" type="search" placeholder="Search names and transcripts" aria-label="Search transcripts">
+      <button class="icon" data-act="search" aria-label="Search transcripts"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+      <button class="icon" data-act="record" aria-label="Record"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button class="btn" data-act="upload"><svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>Transcribe files</button>
+    </div>
+    <div class="bulk" id="bulk"><b id="bulkN"></b><button class="btn ghost" data-act="bulkExport">Export</button><button class="btn ghost" data-act="bulkMove">Move to folder</button><button class="btn ghost hidden" data-act="bulkMerge" id="mergeBtn">Merge</button><button class="btn ghost" data-act="bulkDelete">Delete</button></div>
+    <table>
+      <thead><tr><th style="width:36px"><input type="checkbox" class="chk" id="selAll" aria-label="Select all"></th><th>Name</th><th class="hide-sm">Uploaded</th><th class="hide-sm">Duration</th><th>Status</th><th style="width:44px"></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty hidden" id="empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h1.5M8 8v8M12 5v14M16 9v6M19.5 12H20"/></svg><span>No files yet. Press <b>Transcribe files</b> to add an audio or video file, or the mic to record.</span></div>
+  </section>
+</div>
+
+<div id="fileView" class="tv hidden">
+  <article class="paper" id="paper">
+    <button class="btn ghost back" data-act="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>All files</button>
+    <h1 id="tvTitle"></h1>
+    <div class="meta" id="tvMeta"></div>
+    <div class="hints hidden" id="hints"></div>
+    <div id="tvBody"></div>
+  </article>
+  <aside class="side">
+    <h4>Export</h4>
+    <button data-exp="pdf">Download PDF</button>
+    <button data-exp="docx">Download DOCX</button>
+    <button data-exp="txt">Download TXT</button>
+    <button data-exp="srt">Download SRT</button>
+    <button data-act="advExport">Advanced export<small>Timestamps and more formats</small></button>
+    <h4>More</h4>
+    <button data-act="toggleTs"><input type="checkbox" class="chk" id="showTs" checked tabindex="-1"> Show timestamps</button>
+    <button data-act="summarize">Summarize and chat<small>Ask Claude about this transcript</small></button>
+    <button data-act="translate">Translate<small>Into another language</small></button>
+    <button data-act="share">Copy text<small>For pasting into notes</small></button>
+    <button data-act="edit" id="editBtn">Edit transcript</button>
+    <button data-act="dlAudio">Download audio<small id="audioSize"></small></button>
+    <button data-act="rename">Rename file</button>
+    <button data-act="delete">Delete file</button>
+  </aside>
+</div>
+
+<div class="player hidden" id="player">
+  <div class="t" id="plTitle"></div>
+  <div class="pc">
+    <button class="icon" id="plPlay" aria-label="Play"><svg viewBox="0 0 24 24" id="plIcon"><path d="M7 4v16l13-8z" fill="currentColor"/></svg></button>
+    <input type="range" id="plSeek" min="0" max="1000" value="0" aria-label="Seek">
+    <span class="time" id="plTime">0:00</span>
+    <input type="range" class="vol hide-sm" id="plVol" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+    <select class="speed" id="plSpeed" aria-label="Speed"><option>0.5</option><option>0.75</option><option selected value="1">Normal</option><option>1.25</option><option>1.5</option><option>1.75</option><option>2</option><option>3</option></select>
+  </div>
+  <audio id="audio" preload="metadata"></audio>
+</div>
+
+<!-- Transcribe files dialog -->
+<dialog id="dUpload">
+  <div class="dh">Transcribe files<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <label class="lab">Audio / video files</label>
+    <div class="drop" id="drop"><strong>Drag &amp; drop</strong>English audio or video: M4A (iPhone voice memos), MP3, MP4, MOV, WAV, AAC, OGG, OPUS, WEBM, FLAC · any length · several at once<div class="or">or</div><button class="btn ghost" data-act="browse">Browse files</button><div class="file" id="pickedName"></div>
+      <input type="file" id="fileIn" class="hidden" multiple accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus,.wma,.amr,.mp4,.m4b,.webm,.ogv,.mov,.mkv,.m4v,.3gp,.mpeg,.mpga,.caf"></div>
+    <div class="hidden"><select id="lang"></select></div>
+    <label class="lab" for="vocab" id="vocabLab">Course terms and names (optional)</label>
+    <textarea class="f" id="vocab" rows="3" placeholder="e.g. Morgenthau, Thucydides, realpolitik, Concert of Europe (most important first, up to ~40)"></textarea>
+    <div class="note" id="vocabNote">Helps it spell names and jargon right. Hebrew terms: write Knesset = כנסת, or just the Hebrew. Saved per folder, so each course keeps its own list.</div>
+    <div class="hidden" id="modes"><button data-mode="distil" class="on">English</button></div>
+    <button class="more" data-act="moreSettings" id="moreBtn">Speaker recognition &amp; more settings ▾</button>
+    <div id="moreBox" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+      <label class="opt"><input type="checkbox" class="chk" id="optSpk"><span>Recognize speakers<small>Labels each section of the transcript with who is speaking.</small></span></label>
+      <div id="spkBox" class="hidden"><label class="lab" for="spkN">How many speakers?</label><select class="f" id="spkN"><option value="2">2 speakers</option><option value="3">3 speakers</option><option value="4">4 speakers</option><option value="5">5 speakers</option><option value="6">6 speakers</option><option value="7">7 speakers</option><option value="8">8 speakers</option><option value="auto" selected>Detect automatically</option></select><div class="note" style="margin-top:4px">For a lecture with questions, Detect works well. If you know the exact number, picking it is more reliable.</div></div>
+      <input type="checkbox" class="hidden" id="optEn">
+      <label class="opt"><input type="checkbox" class="chk" id="optRestore"><span>Restore audio<small>Filters background noise and evens out volume. Use only for files with poor audio.</small></span></label>
+    </div>
+    <button class="btn" data-act="startTranscribe" id="goBtn">Transcribe</button>
+    <div class="note">English recordings. Runs on your device; the speech model (≈ 150 MB) downloads once and stays saved in this browser.</div>
+  </div>
+</dialog>
+
+<dialog id="dRecord">
+  <div class="dh">Record<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <div class="live" id="liveBox"><span id="liveFinal"></span> <span class="p" id="livePart"></span></div>
+    <span class="rec" id="recState"><i></i><span>Not recording</span></span>
+    <div id="recMsg" class="warn hidden"></div>
+    <button class="btn" data-act="recSave" id="recSave">Transcribe</button>
+    <button class="more" data-act="recPause" id="recPause">❚❚ Pause recording</button>
+  </div>
+</dialog>
+
+<dialog id="dExport">
+  <div class="dh" id="expTitle">Export transcript<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <div class="note" style="text-align:center">Select one or more formats.</div>
+    <div id="expFormats" style="display:flex;flex-direction:column;gap:8px"></div>
+    <b style="font-size:14px;text-align:center">Settings</b>
+    <label class="opt"><input type="checkbox" class="chk" id="expTs"><span>Section timestamps<small>Add timestamps before each section in PDF, DOCX and TXT.</small></span></label>
+    <button class="btn" data-act="doExport">Download</button>
+  </div>
+</dialog>
+
+<dialog id="dInput">
+  <div class="dh" id="inTitle">Name<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <form class="db" id="inForm"><input class="f" id="inVal" required><button class="btn">Save</button></form>
+</dialog>
+
+<dialog id="dConfirm">
+  <div class="dh" id="cfTitle">Are you sure?</div>
+  <div class="db"><div id="cfText" class="note" style="font-size:14px"></div><div style="display:flex;gap:8px"><button class="btn ghost" style="flex:1" data-close>Cancel</button><button class="btn" style="flex:1" id="cfOk">Delete</button></div></div>
+</dialog>
+
+<dialog id="dMove">
+  <div class="dh">Move to folder<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db" id="moveList"></div>
+</dialog>
+
+<dialog id="dAI">
+  <div class="dh" id="aiTitle">Summarize<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <div id="aiLangRow" class="hidden"><label class="lab" for="aiLang">Translate into</label><select class="f" id="aiLang"></select></div>
+    <div id="aiAskRow" style="display:flex;gap:8px"><input class="f" id="aiQ" placeholder="Ask about this transcript (optional)"></div>
+    <button class="btn" data-act="aiRun" id="aiRun">Summarize</button>
+    <div class="aiout hidden" id="aiOut"></div>
+    <button class="btn ghost hidden" data-act="aiCopy" id="aiCopy">Copy</button>
+    <div class="note">Sends the transcript text to Claude.</div>
+  </div>
+</dialog>
+
+<dialog id="dMerge">
+  <div class="dh">Merge into one transcript<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db">
+    <label class="lab">Order</label>
+    <div id="mergeList" class="mlist"></div>
+    <label class="lab" for="mergeName">Name</label>
+    <input class="f" id="mergeName">
+    <div class="note">Timestamps continue from one part to the next. The original files are kept, with their audio.</div>
+    <button class="btn" data-act="doMerge">Merge</button>
+  </div>
+</dialog>
+
+<dialog id="dInfo">
+  <div class="dh" id="infoTitle">Info<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db" id="infoBody"></div>
+</dialog>
+
+<dialog id="dCopy">
+  <div class="dh">Copy instead<button class="icon x" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db"><div class="note">Saving files isn't available in this view, so here is the text.</div><textarea id="copyTa" class="f" style="height:240px;padding:10px;font-size:13px"></textarea><button class="btn" data-act="copyTa">Copy</button></div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
