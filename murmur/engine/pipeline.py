@@ -2,7 +2,6 @@
 import copy
 from pathlib import Path
 
-import numpy as np
 import onnxruntime as ort
 
 from .. import paths
@@ -20,11 +19,9 @@ class Engine:
         self._loaded = {}
 
     def try_out(self):
-        """Run every model on two seconds of quiet noise."""
-        noise = (np.random.default_rng(0).normal(size=2 * audio.SR) * 100).astype(np.int16)
-        speech.find_speech(noise, self._model(models.SEGMENTATION))
-        voices.fingerprint(audio.clip(noise, 0, len(noise)), self._model(models.VOICE))
-        self._model(models.PARAKEET).words(audio.clip(noise, 0, len(noise)))
+        """Transcribe eleven seconds of Kennedy's 1961 speech (public domain). True if the famous words are there."""
+        lines = self.transcribe(Path(paths.__file__).parent / "data" / "sample.mp3", speakers="auto")["segments"]
+        return "ask not what your country can do for you" in " ".join(x["text"] for x in lines)
 
     def release(self):
         """Free the memory; the models load again when needed."""

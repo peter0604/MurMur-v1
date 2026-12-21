@@ -63,9 +63,9 @@ def show(port):
 
 
 def check():
-    """Load every model and use it once. Any problem on this Mac shows up here, not in the middle of the first lecture."""
-    engine = Engine()
-    engine.try_out()
+    """Transcribe a short sample. Any problem on this Mac shows up here, not in the middle of the first lecture."""
+    if not Engine().try_out():
+        sys.exit("The speech engine starts on this Mac but does not hear speech correctly.")
     print("  The speech engine works on this Mac.")
 
 

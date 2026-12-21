@@ -11,6 +11,9 @@ def session_options(threads=None):
     o = ort.SessionOptions()
     o.intra_op_num_threads = threads or default_threads()
     o.log_severity_level = 3
+    # Intel processors without VNNI (every Intel Mac but the 2020 13-inch) overflow on 8-bit models unless told to be exact:
+    # without this the model hears nothing there. No effect on other processors.
+    o.add_session_config_entry("session.x64quantprecision", "1")
     return o
 
 
