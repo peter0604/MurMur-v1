@@ -449,6 +449,21 @@ function repeats(text) { // 0 = no repetition, 1 = the same thing over and over
 }
 const STOCK = /^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|subtitles by.*|please subscribe.*|transcription by.*)$/i;
 const wordCount = (t) => t.split(/\s+/).filter(Boolean).length;
+// Whisper can get stuck saying one thing over and over inside a line ("Ted Sorenson, Ted Sorenson, Ted Sorenson...").
+// Keep one copy of a phrase of 2-6 words said 3+ times in a row, or of a single word said 4+ times; doubles stay.
+function trimLoops(text) {
+  const w = text.split(/\s+/).filter(Boolean), key = (x) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const k = w.map(key);
+  for (let n = 6; n >= 1; n--) {
+    const need = n === 1 ? 4 : 3;
+    for (let i = 0; i + n * need <= k.length; i++) {
+      let reps = 1;
+      while (i + (reps + 1) * n <= k.length && k.slice(i + reps * n, i + (reps + 1) * n).join(' ') === k.slice(i, i + n).join(' ')) reps++;
+      if (reps >= need && k.slice(i, i + n).join('')) { w.splice(i + n, (reps - 1) * n); k.splice(i + n, (reps - 1) * n); }
+    }
+  }
+  return w.join(' ');
+}
 
 async function decodeWindow(W, audio, win, opts) {
   const { tokenizer, processor, model } = W;
@@ -526,7 +541,52 @@ async function decodeWindow(W, audio, win, opts) {
     }
   }
   if (r.segs.length === 1 && STOCK.test(r.text) && speech < 2) r.segs = []; // a lone "Thank you." over a cough
-  return { segs: r.segs.map(x => ({ start: win.s / SR + x.start, end: win.s / SR + x.end, text: x.text })), ok: !r.loop && !r.sparse };
+  let out = r.segs.map(x => ({ start: win.s / SR + x.start, end: win.s / SR + x.end, text: trimLoops(x.text) })).filter(x => x.text);
+  // Whisper often stops early at a chunk's edge and leaves out the last (or first) seconds, above all a sentence the
+  // edge cuts in two. Where detected speech runs on more than a second past the last words (or starts more than a
+  // second before the first), transcribe that piece on its own and join it on, without repeating words.
+  if (!opts.fill && r.segs.length) {
+    const first = win.first ?? 0, last = win.last ?? dur, t0 = r.segs[0].start, t1 = r.segs.at(-1).end, at = (t) => win.s + Math.round(t * SR);
+    if (t0 - first > FILL_GAP) {
+      const head = await decodeWindow(W, audio, { s: win.s, e: Math.min(win.e, at(t0 + 0.3)), speech: t0 - first, first, last: t0 }, { ...opts, prev: '', fill: true });
+      out = joinPieces(head.segs, out, 'a'); // keep the main chunk's words, it heard them with more context
+    }
+    if (last - t1 > FILL_GAP) {
+      const from = Math.max(0, t1 - 0.3);
+      const tail = await decodeWindow(W, audio, { s: at(from), e: win.e, speech: last - t1, first: t1 - from, last: last - from }, { ...opts, prev: '', fill: true });
+      out = joinPieces(out, tail.segs);
+    }
+  }
+  return { segs: out, ok: !r.loop && !r.sparse };
+}
+const FILL_GAP = 1.0; // seconds of detected speech left without words before it is transcribed separately
+// Join two runs of segments. A piece transcribed on its own often hears the same words again at the seam, sometimes
+// spelled a little differently ("the IHC" / "the LHC"). Find the longest stretch where the end of a and the start of b
+// say (nearly) the same words, and keep one copy: trim 'a' drops it from the end of a, trim 'b' from the start of b.
+function joinPieces(a, b, trim = 'b') {
+  if (!a.length || !b.length) return a.concat(b);
+  const words = (t) => t.split(/\s+/).filter(Boolean), key = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const near = (x, y) => x === y || (x.length > 3 && y.length > 3 && lev(x, y) <= (Math.min(x.length, y.length) > 6 ? 2 : 1));
+  const dist = (x, y) => { // word-level edit distance, words that nearly match count as equal
+    let prev = Array.from({ length: y.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= x.length; i++) { const cur = [i]; for (let j = 1; j <= y.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (near(x[i - 1], y[j - 1]) ? 0 : 1)); prev = cur; }
+    return prev[y.length];
+  };
+  const aw = words(a.at(-1).text), bw = words(b[0].text), ak = aw.map(key), bk = bw.map(key);
+  let cutA = 0, cutB = 0;
+  for (let n = Math.min(20, bk.length); n >= 1 && !cutB; n--) { // n words from the start of b ...
+    if (!near(bk[n - 1], ak[ak.length - 1])) continue; // the repeat must end where a ends, or it would swallow new words
+    let best = null; // ... against m words from the end of a, keeping the closest alignment
+    for (let m = Math.max(1, n - 2); m <= Math.min(ak.length, n + 2); m++) {
+      const d = dist(ak.slice(-m), bk.slice(0, n));
+      if (!best || d < best.d || (d === best.d && Math.abs(m - n) < Math.abs(best.m - n))) best = { m, d };
+    }
+    if (best && (n >= 2 ? best.d <= Math.floor(Math.max(best.m, n) * 0.35) : best.d === 0 && bk[0].length > 3)) { cutA = best.m; cutB = n; }
+  }
+  if (cutB && trim === 'a') { const rest = aw.slice(0, aw.length - cutA).join(' '); a = rest ? [...a.slice(0, -1), { ...a.at(-1), text: rest }] : a.slice(0, -1); }
+  if (cutB && trim === 'b') { const rest = bw.slice(cutB).join(' '); b = rest ? [{ ...b[0], text: rest }, ...b.slice(1)] : b.slice(1); }
+  if (a.length && b.length && b[0].start < a.at(-1).end) b = [{ ...b[0], start: a.at(-1).end }, ...b.slice(1)];
+  return a.concat(b);
 }
 
 
