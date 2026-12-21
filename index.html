@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Murmur Transcribe</title>
+<meta name="claude:search" content="Murmur is a speech-to-text app that turns English lecture recordings (audio or video) into timestamped transcripts, running entirely in the browser. You add files or record, then read, search, edit, merge and export transcripts, with speaker labels, exam-hint highlights and a synced audio player. It looks like a tablet app: a sidebar of folders beside white cards on a light grey background. Similar to an online transcription service or a lecture notes recorder.">
+
 <style>
 /* VOICE: friendly, native tablet-app feel for a student's lecture tool
    IDEA: a split-view tablet app: sidebar with a large app title, inset grouped white lists on a light grey ground
@@ -218,6 +220,9 @@ select.f{height:44px;padding:0 12px}
 .sync::before{content:"";width:8px;height:8px;border-radius:50%;background:#c7c7cc;flex:none}
 .sync.ok::before{background:var(--green)}
 .sync.busy::before{background:#ff9500}
+.sync.full{color:var(--red)}.sync.full::before{background:var(--red)}
+#storeState{margin-top:6px}
+#storeState:empty{display:none}
 .spk{border:0;background:none;padding:2px 6px;margin-left:-6px;border-radius:6px;font:inherit;color:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer}
 .spk:hover{background:var(--fill);color:var(--blue)}
 .spk.auto{text-decoration:underline dotted;text-underline-offset:3px}
@@ -264,6 +269,7 @@ select.f{height:44px;padding:0 12px}
       <div id="folderList"></div>
       <button class="navitem" data-act="newFolder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>New folder</button>
       <div class="sync off" id="syncState">Only on this device</div>
+      <div class="sync off" id="storeState"></div>
     </div>
   </aside>
   <section class="main">
@@ -329,16 +335,13 @@ select.f{height:44px;padding:0 12px}
     <label class="lab">Audio / video files</label>
     <div class="drop" id="drop"><strong>Drag &amp; drop</strong>English audio or video: M4A (iPhone voice memos), MP3, MP4, MOV, WAV, AAC, OGG, OPUS, WEBM, FLAC · any length · several at once<div class="or">or</div><button class="btn ghost" data-act="browse">Browse files</button><div class="file" id="pickedName"></div>
       <input type="file" id="fileIn" class="hidden" multiple accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus,.wma,.amr,.mp4,.m4b,.webm,.ogv,.mov,.mkv,.m4v,.3gp,.mpeg,.mpga,.caf"></div>
-    <div class="hidden"><select id="lang"></select></div>
     <label class="lab" for="vocab" id="vocabLab">Course terms and names (optional)</label>
     <textarea class="f" id="vocab" rows="3" placeholder="e.g. Morgenthau, Thucydides, realpolitik, Concert of Europe (most important first, up to ~40)"></textarea>
     <div class="note" id="vocabNote">Helps it spell names and jargon right. Hebrew terms: write Knesset = כנסת, or just the Hebrew. Saved per folder, so each course keeps its own list.</div>
-    <div class="hidden" id="modes"><button data-mode="distil" class="on">English</button></div>
     <button class="more" data-act="moreSettings" id="moreBtn">Speaker recognition &amp; more settings ▾</button>
     <div id="moreBox" class="hidden" style="display:flex;flex-direction:column;gap:12px">
       <label class="opt"><input type="checkbox" class="chk" id="optSpk"><span>Recognize speakers<small>Labels each section of the transcript with who is speaking.</small></span></label>
       <div id="spkBox" class="hidden"><label class="lab" for="spkN">How many speakers?</label><select class="f" id="spkN"><option value="2">2 speakers</option><option value="3">3 speakers</option><option value="4">4 speakers</option><option value="5">5 speakers</option><option value="6">6 speakers</option><option value="7">7 speakers</option><option value="8">8 speakers</option><option value="auto" selected>Detect automatically</option></select><div class="note" style="margin-top:4px">For a lecture with questions, Detect works well. If you know the exact number, picking it is more reliable.</div></div>
-      <input type="checkbox" class="hidden" id="optEn">
       <label class="opt"><input type="checkbox" class="chk" id="optRestore"><span>Restore audio<small>Filters background noise and evens out volume. Use only for files with poor audio.</small></span></label>
     </div>
     <button class="btn" data-act="startTranscribe" id="goBtn">Transcribe</button>

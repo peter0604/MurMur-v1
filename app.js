@@ -16,15 +16,11 @@ const MODES = { cheetah: 'Cheetah', dolphin: 'Dolphin', whale: 'Whale', distil: 
 const rtlText = (t) => { const r = (t.match(/[\u0590-\u06ff]/g) || []).length, l = (t.match(/\p{L}/gu) || []).length; return l > 0 && r / l > 0.5; };
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2200); }
 
-// ---------- languages (Whisper's set, grouped like the original) ----------
-const LANGS = [
-  ['— Popular —'], ['English', 'english'], ['English (US)', 'english'], ['English (UK)', 'english'], ['Spanish', 'spanish'], ['Portuguese', 'portuguese'], ['French', 'french'], ['Italian', 'italian'], ['German', 'german'], ['Dutch', 'dutch'], ['Polish', 'polish'], ['Danish', 'danish'], ['Japanese', 'japanese'], ['Korean', 'korean'], ['Hungarian', 'hungarian'], ['Czech', 'czech'], ['Chinese', 'chinese'], ['Hebrew', 'hebrew'], ['Russian', 'russian'], ['Detect language', 'auto'],
-  ['— More languages —'], ...'Afrikaans Arabic Armenian Azerbaijani Belarusian Bosnian Bulgarian Catalan Croatian Estonian Finnish Galician Greek Hindi Icelandic Indonesian Kannada Kazakh Latvian Lithuanian Macedonian Malay Maori Marathi Nepali Norwegian Persian Romanian Serbian Slovak Slovenian Swahili Swedish Tagalog Tamil Thai Turkish Ukrainian Urdu Vietnamese Welsh'.split(' ').map(l => [l, l.toLowerCase()]),
-  ['— Other languages —'], ...'Albanian Amharic Assamese Bashkir Basque Bengali Breton Burmese Cantonese Faroese Georgian Gujarati Haitian Hausa Hawaiian Javanese Khmer Lao Latin Lingala Luxembourgish Malagasy Malayalam Maltese Mongolian Nynorsk Occitan Pashto Punjabi Sanskrit Shona Sindhi Sinhala Somali Sundanese Tajik Tatar Telugu Tibetan Turkmen Uzbek Yiddish Yoruba'.split(' ').map(l => [l, l.toLowerCase().replace('haitian', 'haitian creole')]),
-];
-$('#lang').innerHTML = LANGS.map(([l, v]) => v ? `<option value="${v}">${l}</option>` : `<option disabled>${l}</option>`).join('');
-$('#lang').value = 'english';
-$('#aiLang').innerHTML = LANGS.filter(x => x[1] && x[1] !== 'auto' && !x[0].includes('(')).map(([l]) => `<option>${l}</option>`).join('');
+// ---------- languages Claude can translate a transcript into ----------
+const LANGS = ['English', 'Spanish', 'Portuguese', 'French', 'Italian', 'German', 'Dutch', 'Polish', 'Danish', 'Japanese', 'Korean', 'Hungarian', 'Czech', 'Chinese', 'Hebrew', 'Russian',
+  ...'Afrikaans Arabic Armenian Azerbaijani Belarusian Bosnian Bulgarian Catalan Croatian Estonian Finnish Galician Greek Hindi Icelandic Indonesian Kannada Kazakh Latvian Lithuanian Macedonian Malay Maori Marathi Nepali Norwegian Persian Romanian Serbian Slovak Slovenian Swahili Swedish Tagalog Tamil Thai Turkish Ukrainian Urdu Vietnamese Welsh'.split(' '),
+  ...'Albanian Amharic Assamese Bashkir Basque Bengali Breton Burmese Cantonese Faroese Georgian Gujarati Haitian Hausa Hawaiian Javanese Khmer Lao Latin Lingala Luxembourgish Malagasy Malayalam Maltese Mongolian Nynorsk Occitan Pashto Punjabi Sanskrit Shona Sindhi Sinhala Somali Sundanese Tajik Tatar Telugu Tibetan Turkmen Uzbek Yiddish Yoruba'.split(' ')];
+$('#aiLang').innerHTML = LANGS.map(l => `<option>${l}</option>`).join('');
 $('#aiLang').value = 'Hebrew';
 
 // ---------- storage (IndexedDB, falls back to memory) ----------
@@ -36,14 +32,55 @@ const idb = new Promise(res => {
     r.onsuccess = () => { db = r.result; res(); }; r.onerror = () => res();
   } catch { res(); }
 });
-async function putLocal(store, obj) { mem[store].set(obj.id, obj); if (!db) return; try { db.transaction(store, 'readwrite').objectStore(store).put(obj); } catch {} }
-async function delLocal(store, id) { mem[store].delete(id); if (!db) return; try { db.transaction(store, 'readwrite').objectStore(store).delete(id); } catch {} }
+// A write counts only once its transaction completes: a full disk shows up there, not as a thrown error
+function idbWrite(store, fn) {
+  return new Promise((res, rej) => {
+    if (!db) return res();
+    let t; try { t = db.transaction(store, 'readwrite'); fn(t.objectStore(store)); } catch (e) { return rej(e); }
+    t.oncomplete = () => res(); t.onabort = t.onerror = () => rej(t.error || new Error('the browser refused the save'));
+  });
+}
+let saveWarnedAt = 0;
+function saveFailed(e) {
+  console.warn('local save failed', e);
+  if (Date.now() - saveWarnedAt < 30000) return; saveWarnedAt = Date.now();
+  const full = e && (e.name === 'QuotaExceededError' || /quota|space/i.test(e.message || ''));
+  info(full ? 'Storage is full' : 'Could not save',
+    `<p>${full ? 'This browser has no room left for Murmur, so the latest change was <b>not saved</b> on this device.' : 'The browser refused to save the latest change on this device (' + esc(e && (e.message || e.name) || 'unknown error') + ').'} It stays visible until you close or reload the page.</p>` +
+    (full ? '<p>To make room: delete files you no longer need (their audio takes the most space), or free up disk space on this computer. Then make the change again.</p>' : ''));
+  storage.update();
+}
+async function putLocal(store, obj) { mem[store].set(obj.id, obj); return idbWrite(store, s => s.put(obj)).catch(saveFailed); }
+async function delLocal(store, id) { mem[store].delete(id); return idbWrite(store, s => s.delete(id)).catch(saveFailed); }
 async function put(store, obj) { obj.updated = Date.now(); await putLocal(store, obj); cloud.push(store, obj); }
 async function del(store, id) { const f = mem[store].get(id); await delLocal(store, id); if (store === 'files' && f) cloud.remove(id); }
 async function loadAll() {
   await idb; if (!db) return;
   for (const s of ['files', 'folders']) await new Promise(r => { try { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => { q.result.forEach(o => mem[s].set(o.id, o)); r(); }; q.onerror = r; } catch { r(); } });
 }
+// Browsers may clear a site's storage when the disk runs low (Safari also after weeks without a visit)
+// unless the site is granted persistent storage. Ask once a file is added, and show the space used.
+const storage = (() => {
+  const S = navigator.storage;
+  const gb = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+  let asked = false;
+  async function protect() {
+    if (asked || !S || !S.persist) return; asked = true;
+    try { if (!(await S.persisted())) await S.persist(); } catch {}
+    update();
+  }
+  async function update() {
+    const el = $('#storeState'); if (!el || !S || !S.estimate) return;
+    try {
+      const [{ usage = 0, quota = 0 }, kept] = await Promise.all([S.estimate(), S.persisted ? S.persisted().catch(() => false) : false]);
+      const nearlyFull = quota > 0 && usage / quota > 0.85;
+      el.textContent = nearlyFull ? `Storage almost full: ${gb(usage)} of ${gb(quota)}` : `Browser storage used: ${gb(usage)}`;
+      el.className = 'sync ' + (nearlyFull ? 'full' : kept ? 'ok' : 'off');
+      el.title = (kept ? 'Protected: the browser will not clear Murmur\'s files on its own.' : 'Not protected: the browser may clear Murmur\'s files if the disk runs low.') + (quota ? ` Room for about ${gb(quota)}.` : '');
+    } catch {}
+  }
+  return { protect, update };
+})();
 const files = () => [...mem.files.values()].sort((a, b) => b.uploaded - a.uploaded);
 const folders = () => [...mem.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
 
@@ -243,7 +280,11 @@ const cloud = (() => {
   async function writeFile(id) {
     const f = mem.files.get(id); if (!f || f.status !== 'done' || !(f.segments || []).length) return;
     const body = await fileDoc(f);
-    if (JSON.stringify(body).length > 250000) return; // too long for one saved document; stays on this device
+    if (JSON.stringify(body).length > 250000) { // too long for one saved document; stays on this device
+      if (!f.tooBig) { f.tooBig = true; putLocal('files', f); toast(`"${f.name}" is too long for the account copy; it stays on this device`); if (view.id === id) renderTranscript(); }
+      return;
+    }
+    if (f.tooBig) { delete f.tooBig; putLocal('files', f); }
     state('Saving…', 'busy');
     await col.doc('f-' + id).set(body);
     f.synced = uid; putLocal('files', f); state('Saved to your account', 'ok');
@@ -278,6 +319,7 @@ const cloud = (() => {
       if (t.has(data.id)) { remove(data.id); continue; }
       const loc = mem.files.get(data.id);
       if (loc && (loc.status === 'queued' || loc.status === 'working' || loc.status === 'paused')) continue;
+      if (editing && view.id === data.id) continue; // being edited here: these edits are newer and get saved up when done
       if (!loc || (loc.updated || 0) < (data.updated || 0)) {
         try {
           const segments = await unpack(data.seg);
@@ -315,7 +357,7 @@ const cloud = (() => {
 })();
 
 // ---------- worker queue ----------
-const APP_VER = '2026-12-20c';
+const APP_VER = '2026-12-21a';
 let worker = null; const queue = []; let busy = null, sentId = null;
 function getWorker() {
   if (worker) return worker;
@@ -327,7 +369,8 @@ function getWorker() {
         .catch(err => worker && worker.postMessage({ type: 'fetched', req: m.req, error: String(err && err.message || err) }));
       return;
     }
-    if (m.type === 'load') { if (f && !m.cached) { const nm = { 'whisper-tiny': 'Cheetah model', 'whisper-base': 'Dolphin model', 'whisper-small': 'Whale model', 'pyannote-segmentation-3.0': 'speech detector', 'wespeaker-voxceleb-resnet34-LM': 'voice model' }[m.model] || m.model; f.stage = `Downloading ${nm} (first time only) ${m.total ? Math.round(m.loaded / m.total * 100) + '%' : ''}`; f.frac = m.total ? m.loaded / m.total : 0; if (f.status !== 'paused') tick(f); } return; }
+    if (m.type === 'cleaned') { toast(`Freed ${Math.round(m.freed / 1e6)} MB of old model files`); storage.update(); return; }
+    if (m.type === 'load') { if (f && !m.cached) { const nm = { 'distil-small.en': 'speech model', 'pyannote-segmentation-3.0': 'speech detector', 'wespeaker-voxceleb-resnet34-LM': 'voice model' }[m.model] || m.model; f.stage = `Downloading ${nm} (first time only) ${m.total ? Math.round(m.loaded / m.total * 100) + '%' : ''}`; f.frac = m.total ? m.loaded / m.total : 0; if (f.status !== 'paused') tick(f); } return; }
     if (m.type === 'held') { if (f && f.status === 'paused') { f.held = true; tick(f); } return; }
     if (!f || m.id !== f.id) return;
     if (m.type === 'progress') { if (m.stage === 'Loading model') f.t0 = 0; f.stage = m.stage + (m.frac ? ' ' + Math.round(m.frac * 100) + '%' : ''); f.frac = m.frac; tick(f); }
@@ -338,7 +381,7 @@ function getWorker() {
       f.stage = 'Transcribing ' + Math.round(m.frac * 100) + '%' + (left > 20 ? ' · ~' + (left < 90 ? Math.round(left) + ' s' : Math.round(left / 60) + ' min') + ' left' : '');
       tick(f); if (view.id === f.id) renderTranscript();
     }
-    if (m.type === 'done') { f.resumeAt = 0; f.resumeFrac = 0; f.segments = m.segments; f.voices = null; f.autoNames = null; if (m.prints && Object.keys(m.prints).length) { f.voices = {}; for (const [k, v] of Object.entries(m.prints)) f.voices[k] = vEnc(v); autoName(f); } f.status = 'done'; f.stage = ''; f.note = m.note || ''; f.engine = m.gpu ? 'graphics chip' : 'processor'; delete f.t0; put('files', strip(f)); next(); render(); if (view.id === f.id) renderTranscript(); }
+    if (m.type === 'done') { f.resumeAt = 0; f.resumeFrac = 0; f.segments = m.segments; f.voices = null; f.autoNames = null; if (m.prints && Object.keys(m.prints).length) { f.voices = {}; for (const [k, v] of Object.entries(m.prints)) f.voices[k] = vEnc(v); autoName(f); } f.status = 'done'; f.stage = ''; f.note = m.note || ''; f.engine = m.gpu ? 'graphics chip' : 'processor'; delete f.t0; put('files', strip(f)).then(storage.update); next(); render(); if (view.id === f.id) renderTranscript(); }
     if (m.type === 'error') { f.status = 'error'; f.stage = m.message; put('files', strip(f)); try { worker.terminate(); } catch {} worker = null; next(); render(); } // a fresh worker for the next file
   };
   worker.onerror = (e) => { const f = busy && mem.files.get(busy); if (f) { f.status = 'error'; f.stage = 'Transcriber stopped: ' + (e.message || 'it may have run out of memory'); put('files', strip(f)); } try { worker.terminate(); } catch {} worker = null; next(); render(); };
@@ -346,7 +389,7 @@ function getWorker() {
 }
 const spk = (f, n) => (f.speakerNames && f.speakerNames[n]) || 'Speaker ' + n;
 const strip = (f) => { const { frac, stage, t0, savedAt, held, ...rest } = f; return f.status === 'error' ? { ...rest, stage } : rest; };
-function persist(f) { if (!db) return; try { db.transaction('files', 'readwrite').objectStore('files').put(strip(f)); } catch {} } // progress only: no account copy, keeps the live object
+function persist(f) { idbWrite('files', s => s.put(strip(f))).catch(saveFailed); } // progress only: no account copy, keeps the live object
 function enqueue(id) { queue.push(id); if (!busy) next(); }
 let wake = null;
 async function keepAwake(on) { // stop the screen sleeping mid-lecture; ignored where not allowed
@@ -367,7 +410,7 @@ async function next() {
     const g = mem.files.get(id), resume = g.resumeAt > 0 && (g.segments || []).length ? { at: g.resumeAt, segments: g.segments } : null;
     if (resume) { g.frac = g.resumeFrac || 0; g.stage = 'Picking up where it stopped'; tick(g); }
     sentId = id;
-    getWorker().postMessage({ id, audio, mode: g.mode, language: g.settings.language, translate: g.settings.translate, speakers: g.settings.speakers, vocab: g.settings.vocab || '', resume }, [audio.buffer]);
+    getWorker().postMessage({ id, audio, mode: g.mode, speakers: g.settings.speakers, vocab: g.settings.vocab || '', resume }, [audio.buffer]);
   } catch (e) {
     f.status = 'error'; f.stage = /unable to decode|memory|allocation/i.test(String(e && e.message || e)) ? 'Your browser ran out of memory opening this recording (' + (e.message || e) + '). Close other tabs and press Transcribe again, or save it as .m4a' : 'Could not read this audio format in your browser (' + (e.message || e) + ')'; put('files', strip(f)); render(); next();
   }
@@ -439,9 +482,10 @@ function groups(f) { // sections: new section on speaker change or after a long 
   return out;
 }
 function renderTranscript() {
+  if (editing) return; // redrawing would throw away unsaved edits; it redraws when they are saved
   const f = mem.files.get(view.id); if (!f) return go('');
   $('#tvTitle').textContent = f.name;
-  $('#tvMeta').textContent = fmtDate(f.uploaded) + (f.duration ? ' · ' + fmtDur(f.duration) : '') + ' · ' + MODES[f.mode] + (f.settings?.translate ? ' · translated to English' : '') + (f.engine && f.status === 'done' ? ' · ran on your ' + f.engine : '') + (f.mergedFrom ? ' · merged from ' + f.mergedFrom.length + ' parts' : '');
+  $('#tvMeta').textContent = fmtDate(f.uploaded) + (f.duration ? ' · ' + fmtDur(f.duration) : '') + ' · ' + MODES[f.mode] + (f.settings?.translate ? ' · translated to English' : '') + (f.engine && f.status === 'done' ? ' · ran on your ' + f.engine : '') + (f.mergedFrom ? ' · merged from ' + f.mergedFrom.length + ' parts' : '') + (f.tooBig ? ' · too long for the account copy, kept only on this device' : '');
   const g = groups(f);
   curHints = findHints(f.segments || []); const hintSet = new Set(curHints.map(h => h.i)); renderHints(f);
   $('#tvBody').innerHTML = (f.status !== 'done' && f.status !== 'error' ? `<p class="note">${esc(f.stage || 'Waiting in queue')}… text appears here as it is transcribed.</p>` : '') +
@@ -452,11 +496,13 @@ function renderTranscript() {
 }
 // ---------- exam hints: moments the lecturer flags (exam mentions, key points, lists, definitions, dates, framing questions) ----------
 const HINTS = [
-  { tag: 'Exam', re: /\b(exams?|final exam|finals|midterms?|quiz(?:zes)?|(?:on|for|in) the (?:test|final)|be (?:tested|asked) (?:on|about)|test you on|your grade|graded|will be on the)\b/i },
-  { tag: 'Key point', re: /\b((?:very |really |most |extremely )?important|crucial|essential|key (?:point|concept|idea|term|question|issue|factor)|main (?:point|idea|argument|thesis|reason)|the bottom line|pay attention|the point (?:is|here is)|i want to (?:indicate|emphasi[sz]e|stress|point out|underline|highlight)|(?<!\bI )remember (?:this|that)(?! when)|don'?t forget|make sure (?:you|that you)|you (?:need|have|must|should) (?:to )?(?:know|understand|remember)|write (?:this|that|it) down|keep (?:this |that )?in mind|in (?:summary|conclusion)|to sum (?:it )?up|the lesson (?:is|here))/i },
+  { tag: 'Exam', re: /\b(exams?|final exam|finals|midterms?|quiz(?:zes)?|(?:on|for|in) the (?:test|final)|be (?:tested|asked) (?:on|about)|test you on|your grade|graded)\b/i },
+  // "important" alone describes content ("an important country"); flag it only when the lecturer stresses it
+  { tag: 'Key point', re: /\b((?:very|really|most|extremely|super|particularly|especially|so) important|(?:this|that|it)(?: is|['’]s) important|important (?:point|thing|idea|concept|question|lesson|to (?:know|remember|understand|note|notice|see))|crucial|essential|key (?:point|concept|idea|term|question|issue|factor)|main (?:point|idea|argument|thesis|reason)|the bottom line|pay attention|the point (?:is|here is)|i want to (?:indicate|emphasi[sz]e|stress|point out|underline|highlight)|(?<!\bI )remember (?:this|that)(?! when)|don'?t forget|make sure (?:you|that you)|you (?:need|have|must|should) (?:to )?(?:know|understand|remember)|write (?:this|that|it) down|keep (?:this |that )?in mind|in (?:summary|conclusion)|to sum (?:it )?up|the lesson (?:is|here))/i },
   { tag: 'List', re: /\b((?:two|three|four|five|six|several|main) (?:stages|types|kinds|reasons|factors|phases|periods|elements|principles|levels|categories|ways|aspects|pillars|schools|approaches|causes|features|theories|models|camps|blocs|options)|first of all|firstly|secondly|thirdly)\b/i },
   { tag: 'Definition', re: /\b(is defined as|the definition of|we define|we call (?:this|it|that)|what we (?:call|mean by)|is called|(?:is |are )?known as|refers to|^meaning|coined (?:the|this)|the (?:term|concept) of)\b/i },
-  { tag: 'Date', re: /\b(1[5-9]\d\d|20\d\d)\b/ },
+  // a year only after a time word ("in 1648", "between 1914 and 1918") or as a decade ("the 1990s"), never a count ("in 2000 people")
+  { tag: 'Date', re: /\b(?:(?:in|since|by|until|till|from|after|before|around|circa|during|between|year|early|late|mid)[\s-]+(?:the\s+)?(?:early\s+|late\s+|mid-?)?(?:1[5-9]\d\d|20\d\d)|(?:1[5-9]\d\d|20\d\d)s)\b(?!\s*(?:%|percent|people|persons|dollars|euros|shekels|pounds|soldiers|troops|votes|seats|members|students|times|years|km|kilometers|miles|words|pages)\b)/i },
   { tag: 'Question', re: /^(?:so,? )?(?:what is|what was|what are|what does|why did|why do|why is|why was|how did|how does|so what|so why|so how)\b[^?]*\?$/i },
 ];
 function findHints(segs) {
@@ -500,6 +546,7 @@ function openFile(id) {
 }
 function go(hash) { if (location.hash.slice(1) !== hash) location.hash = hash; else route(); }
 function route() {
+  leaveEditing();
   const h = location.hash.slice(1);
   if (h.startsWith('f-') && mem.files.has(h.slice(2))) openFile(h.slice(2));
   else { view.id = null; $('#audio').pause(); $('#fileView').classList.add('hidden'); $('#player').classList.add('hidden'); $('#listView').classList.remove('hidden'); render(); }
@@ -525,15 +572,24 @@ addEventListener('keydown', (e) => { if (view.id && e.code === 'Space' && !editi
 
 // edit transcript
 let editing = false;
+function saveEdits(f) { // copy what was typed back into the transcript
+  $$('#tvBody .seg').forEach(s => { const seg = f.segments[+s.dataset.i]; if (seg) seg.text = s.textContent.trim(); });
+  f.segments = f.segments.filter(s => s.text); put('files', strip(f));
+}
 function toggleEdit() {
   const f = mem.files.get(view.id); if (!f) return;
+  // while it transcribes, new text redraws the page and would wipe what you typed
+  if (!editing && f.status !== 'done' && f.status !== 'error') return toast('Wait until it finishes transcribing, then edit');
   editing = !editing; $('#paper').classList.toggle('editing', editing);
   $$('#tvBody .seg').forEach(s => s.contentEditable = editing ? 'true' : 'false');
-  if (!editing) {
-    $$('#tvBody .seg').forEach(s => { const seg = f.segments[+s.dataset.i]; if (seg) seg.text = s.textContent.trim(); });
-    f.segments = f.segments.filter(s => s.text); put('files', strip(f)); renderTranscript(); toast('Transcript saved');
-  }
+  if (!editing) { saveEdits(f); renderTranscript(); toast('Transcript saved'); }
   $('#editBtn').textContent = editing ? 'Save edits' : 'Edit transcript';
+}
+function leaveEditing() { // going back or to another file while editing keeps the edits
+  if (!editing) return;
+  const f = mem.files.get(view.id); editing = false;
+  $('#paper').classList.remove('editing'); $('#editBtn').textContent = 'Edit transcript';
+  if (f) { saveEdits(f); toast('Edits saved'); }
 }
 
 // ---------- exports ----------
@@ -602,8 +658,8 @@ function moveTo(ids) {
   $('#moveList').onclick = (e) => { const b = e.target.closest('[data-mv]'); if (!b) return; ids.forEach(id => { const f = mem.files.get(id); f.folder = b.dataset.mv; put('files', strip(f)); }); $('#dMove').close(); toast('Moved'); render(); };
   $('#dMove').showModal();
 }
-function info(title, html) { $('#infoTitle').firstChild.textContent = title; $('#infoBody').innerHTML = html; $('#dInfo').showModal(); }
-function deleteFiles(ids) { confirmDel(`Delete ${ids.length > 1 ? ids.length + ' files' : '“' + mem.files.get(ids[0]).name + '”'}? This can't be undone.`, () => { ids.forEach(id => { del('files', id); selected.delete(id); const qi = queue.indexOf(id); if (qi >= 0) queue.splice(qi, 1); }); if (busy && ids.includes(busy)) { try { worker && worker.terminate(); } catch {} worker = null; next(); } else if (!busy) next(); if (ids.includes(view.id)) go(''); else render(); }); }
+function info(title, html) { $('#infoTitle').firstChild.textContent = title; $('#infoBody').innerHTML = html; if (!$('#dInfo').open) $('#dInfo').showModal(); }
+function deleteFiles(ids) { confirmDel(`Delete ${ids.length > 1 ? ids.length + ' files' : '“' + mem.files.get(ids[0]).name + '”'}? This can't be undone.`, () => { ids.forEach(id => { del('files', id); selected.delete(id); const qi = queue.indexOf(id); if (qi >= 0) queue.splice(qi, 1); }); if (busy && ids.includes(busy)) { try { worker && worker.terminate(); } catch {} worker = null; next(); } else if (!busy) next(); if (ids.includes(view.id)) go(''); else render(); setTimeout(storage.update, 500); }); }
 
 // row menu
 function rowMenu(id, anchor) {
@@ -704,7 +760,7 @@ function doMerge() {
 }
 
 // ---------- upload / transcribe ----------
-let picked = [], mode = 'distil';
+let picked = []; const mode = 'distil'; // the one engine (older files may say cheetah/dolphin/whale)
 const OKEXT = /\.(mp3|m4a|wav|ogg|flac|aac|opus|wma|amr|mp4|m4b|webm|ogv|mov|mkv|m4v|3gp|mpeg|mpga|caf)$/i;
 function pick(list) {
   const ok = [...list].filter(f => /^(audio|video)\//.test(f.type) || OKEXT.test(f.name));
@@ -718,11 +774,10 @@ drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files); };
 $('#fileIn').onchange = (e) => pick(e.target.files);
-$('#modes').onclick = (e) => { const b = e.target.closest('[data-mode]'); if (!b) return; mode = b.dataset.mode; $$('#modes button').forEach(x => x.classList.toggle('on', x === b)); saveSettings(); };
 $('#optSpk').onchange = (e) => { $('#spkBox').classList.toggle('hidden', !e.target.checked); saveSettings(); };
-['#lang', '#spkN', '#optEn', '#optRestore'].forEach(sel => $(sel).addEventListener('change', saveSettings));
+['#spkN', '#optRestore'].forEach(sel => $(sel).addEventListener('change', saveSettings));
 let globalVocab = '';
-function saveSettings() { try { localStorage.setItem('murmur-settings', JSON.stringify({ mode, lang: $('#lang').value, spk: $('#optSpk').checked, spkN: $('#spkN').value, en: $('#optEn').checked, restore: $('#optRestore').checked, vocab: globalVocab })); } catch {} }
+function saveSettings() { try { localStorage.setItem('murmur-settings', JSON.stringify({ spk: $('#optSpk').checked, spkN: $('#spkN').value, restore: $('#optRestore').checked, vocab: globalVocab })); } catch {} }
 // course terms belong to the open folder (one list per course); outside folders there is one shared list
 $('#vocab').addEventListener('input', () => {
   const fo = mem.folders.get(view.folder), v = $('#vocab').value;
@@ -736,7 +791,6 @@ function loadVocab() {
 try {
   const st = JSON.parse(localStorage.getItem('murmur-settings') || 'null');
   if (st) {
-    mode = 'distil';
     $('#optSpk').checked = !!st.spk; $('#spkBox').classList.toggle('hidden', !st.spk);
     if (st.spkN) $('#spkN').value = st.spkN; $('#optRestore').checked = !!st.restore; globalVocab = st.vocab || '';
   }
@@ -748,7 +802,8 @@ addEventListener('drop', (e) => { if (view.id || e.target.closest('#drop')) retu
 function openUpload() { picked = []; $('#pickedName').textContent = ''; $('#fileIn').value = ''; loadVocab(); $('#dUpload').showModal(); }
 function startTranscribe() {
   if (!picked.length) return toast('Choose a file first');
-  const settings = { language: $('#lang').value, translate: $('#optEn').checked, restore: $('#optRestore').checked, vocab: $('#vocab').value.trim(), speakers: { enabled: $('#optSpk').checked, n: $('#spkN').value === 'auto' ? 'auto' : +$('#spkN').value } };
+  storage.protect();
+  const settings = { restore: $('#optRestore').checked, vocab: $('#vocab').value.trim(), speakers: { enabled: $('#optSpk').checked, n: $('#spkN').value === 'auto' ? 'auto' : +$('#spkN').value } };
   picked.forEach((file, k) => {
     const id = uid();
     put('files', { id, name: file.name.replace(/\.[^.]+$/, ''), fileName: file.name, uploaded: Date.now() + k, duration: 0, mode, status: 'queued', folder: view.folder, audio: file, segments: [], settings });
@@ -782,6 +837,7 @@ async function recSave() {
   const d = cap.dictation; if (d && rec.on) await d.stop().catch(() => {});
   rec.on = false;
   if (!rec.segs.length) { toast('Nothing recorded yet'); return; }
+  storage.protect();
   const id = uid(), dur = rec.segs.at(-1).end;
   put('files', { id, name: 'Recording ' + new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), uploaded: Date.now(), duration: dur, mode: 'live', status: 'done', folder: view.folder, audio: null, segments: rec.segs, settings: { language: 'auto' } });
   $('#dRecord').close(); render();
@@ -834,7 +890,7 @@ document.addEventListener('click', (e) => {
     moreSettings: () => { const h = $('#moreBox').classList.toggle('hidden'); $('#moreBtn').textContent = 'Speaker recognition & more settings ' + (h ? '▾' : '▴'); },
     search: () => { const s = $('#search'); s.classList.toggle('on'); if (s.classList.contains('on')) s.focus(); else { s.value = ''; render(); } },
     newFolder: () => ask('New folder', '', v => { const id = uid(); put('folders', { id, name: v }); view.folder = id; render(); }),
-    faq: () => info('How it works', '<p><b>Where does transcription happen?</b> On this device. Audio never leaves your browser.</p><p><b>Engine.</b> Distil-Whisper Small, an English model trained to match Whisper Large. It runs on your graphics chip when the browser allows it.</p><p><b>What it does for accuracy.</b> Finds the speech first and skips silence (stops made-up lines like “Thank you for watching”), cuts the audio at real pauses, uses your course terms as spelling hints, keeps timestamps in order, and re-runs any chunk that comes out skipped or looping.</p><p><b>Speakers.</b> A voice-fingerprint model groups the speech into speakers. Detect automatically works well for a lecture with questions; picking the exact number is more reliable.</p><p><b>Course terms.</b> Each folder keeps its own list. Put the most important first, up to about 40. For Hebrew terms write <b>Knesset = כנסת</b> (or just the Hebrew): the spelling is fixed and the Hebrew is added after the first mention.</p><p><b>Length.</b> No limit. A 90-minute lecture needs about 1 GB of memory while it is processed.</p><p><b>Speaker names.</b> Click a speaker label to rename it. Inside a folder, Murmur remembers that voice and names it in the folder’s other lectures, and in new ones when it sounds close enough. A different room or mic can stop it matching: rename once more and it learns.</p><p><b>Merge.</b> Select two or more finished transcripts and press Merge to join recording parts into one transcript with running timestamps.</p><p><b>Storage.</b> Audio stays in this browser. Transcripts and folders are also saved privately to your Claude account when this page is open on claude.ai, so they survive clearing site data and show up on your other devices (without the audio).</p>'),
+    faq: () => info('How it works', '<p><b>Where does transcription happen?</b> On this device. Audio never leaves your browser.</p><p><b>Engine.</b> Distil-Whisper Small, an English model trained to match Whisper Large. It runs on your graphics chip when the browser allows it.</p><p><b>What it does for accuracy.</b> Finds the speech first and skips silence (stops made-up lines like “Thank you for watching”), cuts the audio at real pauses, uses your course terms as spelling hints, keeps timestamps in order, and re-runs any chunk that comes out skipped or looping.</p><p><b>Speakers.</b> A voice-fingerprint model groups the speech into speakers. Detect automatically works well for a lecture with questions; picking the exact number is more reliable.</p><p><b>Course terms.</b> Each folder keeps its own list. Put the most important first, up to about 40. For Hebrew terms write <b>Knesset = כנסת</b> (or just the Hebrew): the spelling is fixed and the Hebrew is added after the first mention.</p><p><b>Length.</b> No limit. A 90-minute lecture needs about 1 GB of memory while it is processed.</p><p><b>Speaker names.</b> Click a speaker label to rename it. Inside a folder, Murmur remembers that voice and names it in the folder’s other lectures, and in new ones when it sounds close enough. A different room or mic can stop it matching: rename once more and it learns.</p><p><b>Merge.</b> Select two or more finished transcripts and press Merge to join recording parts into one transcript with running timestamps.</p><p><b>Storage.</b> Audio stays in this browser. Transcripts and folders are also saved privately to your Claude account when this page is open on claude.ai, so they survive clearing site data and show up on your other devices (without the audio). Murmur asks the browser not to clear its files on its own, and the sidebar shows how much space they use; if the disk fills up you get a warning instead of a silent failure.</p>'),
     bulkExport: () => openExport([...selected]), bulkMove: () => moveTo([...selected]), bulkDelete: () => deleteFiles([...selected]), bulkMerge: () => openMerge([...selected]), doMerge,
     doExport: () => { exportFiles(exportIds, $$('#expFormats input:checked').map(i => i.value), $('#expTs').checked); $('#dExport').close(); },
     back: () => go(''), advExport: () => openExport([view.id]),
@@ -860,5 +916,6 @@ loadAll().then(() => {
   for (const f of files()) if (f.status === 'queued' || f.status === 'working') { f.status = 'queued'; if (!(f.resumeAt > 0)) f.segments = []; enqueue(f.id); } // picks up where it stopped
   route();
   cloud.start();
+  storage.update();
 });
 }

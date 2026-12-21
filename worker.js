@@ -1,7 +1,8 @@
 // Murmur transcription worker. Everything runs on the device:
-//   pyannote segmentation  -> where speech is, and where the speaker changes
-//   WeSpeaker ResNet34     -> a voice fingerprint per turn, clustered into speakers
-//   Whisper tiny/base/small -> text, with context carried between windows and course-term hints
+//   pyannote segmentation    -> where speech is, and where the speaker changes
+//   WeSpeaker ResNet34       -> a voice fingerprint per turn, clustered into speakers
+//   Distil-Whisper Small (en) -> text; course terms fix spellings afterwards (see makeFixer).
+//   Carrying text between windows is off unless a test sends noPrev: false.
 import {
   env, AutoTokenizer, AutoProcessor, WhisperForConditionalGeneration,
   AutoModelForAudioFrameClassification, AutoModel, LogitsProcessor, LogitsProcessorList,
@@ -126,6 +127,24 @@ const cacheDB = new Promise((res) => {
 });
 async function cacheGet(k) { const db = await cacheDB; if (!db) return null; return new Promise(r => { try { const q = db.transaction('f').objectStore('f').get(CACHE_VER + k); q.onsuccess = () => r(q.result || null); q.onerror = () => r(null); } catch { r(null); } }); }
 async function cachePut(k, v) { const db = await cacheDB; if (!db) return; try { db.transaction('f', 'readwrite').objectStore('f').put(v, CACHE_VER + k); } catch {} }
+// Model files from earlier versions (Cheetah/Dolphin/Whale, older cache formats) are never used again:
+// delete everything in the cache that the current models don't need. Returns the bytes freed.
+async function cleanOldModels() {
+  let freed = 0;
+  const dirs = new Set(Object.keys(SHARDS).map(k => k.split('/').slice(0, 2).join('/')));
+  const keep = (k) => typeof k === 'string' && k.startsWith(CACHE_VER) && (
+    Object.prototype.hasOwnProperty.call(SHARDS, k.slice(CACHE_VER.length)) ||
+    (k.startsWith(CACHE_VER + 'cfg:') && dirs.has(k.slice((CACHE_VER + 'cfg:').length).split('/').slice(0, 2).join('/'))));
+  const db = await cacheDB;
+  if (db) await new Promise((res) => {
+    try {
+      const t = db.transaction('f', 'readwrite'), q = t.objectStore('f').openCursor();
+      q.onsuccess = () => { const c = q.result; if (!c) return; if (!keep(c.key)) { freed += (c.value && c.value.size) || 0; c.delete(); } c.continue(); };
+      t.oncomplete = t.onerror = t.onabort = () => res();
+    } catch { res(); }
+  });
+  return freed;
+}
 function b64(str) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(str);
   const bin = atob(str), out = new Uint8Array(bin.length);
@@ -258,7 +277,6 @@ async function findTurns(audio, report) {
       for (let k = 0; k < K; k++) { const p = Math.exp(d[f * K + k] - mx); sum += p; if (k === 0) p0 = p; else if (p > bp) { bp = p; bk = k; } }
       gSp[g] = p0 / sum < SPEECH_P0 ? 1 : 0; gLab[g] = bk; gCh[g] = c;
     }
-    if (false) { const am = []; for (let f = 0; f < F; f += 6) { let bk = 0; for (let k = 1; k < K; k++) if (d[f * K + k] > d[f * K + bk]) bk = k; am.push(bk); } self.__dbg({ chunk: a, argmax: am.join('') }); }
     if (c % 6 === 0) report('Finding speech', Math.min(1, b / total));
   }
   // fill pauses under 0.3 s; a speech region is at least 0.2 s
@@ -419,7 +437,6 @@ function makeWindows(audio, turns, bySpeaker) {
 }
 
 // ---------- 4. Whisper decoding with prompts and retries ----------
-const LANG_CODES = { english: 'en', spanish: 'es', portuguese: 'pt', french: 'fr', italian: 'it', german: 'de', dutch: 'nl', polish: 'pl', danish: 'da', japanese: 'ja', korean: 'ko', hungarian: 'hu', czech: 'cs', chinese: 'zh', hebrew: 'he', russian: 'ru', afrikaans: 'af', arabic: 'ar', armenian: 'hy', azerbaijani: 'az', belarusian: 'be', bosnian: 'bs', bulgarian: 'bg', catalan: 'ca', croatian: 'hr', estonian: 'et', finnish: 'fi', galician: 'gl', greek: 'el', hindi: 'hi', icelandic: 'is', indonesian: 'id', kannada: 'kn', kazakh: 'kk', latvian: 'lv', lithuanian: 'lt', macedonian: 'mk', malay: 'ms', maori: 'mi', marathi: 'mr', nepali: 'ne', norwegian: 'no', persian: 'fa', romanian: 'ro', serbian: 'sr', slovak: 'sk', slovenian: 'sl', swahili: 'sw', swedish: 'sv', tagalog: 'tl', tamil: 'ta', thai: 'th', turkish: 'tr', ukrainian: 'uk', urdu: 'ur', vietnamese: 'vi', welsh: 'cy', albanian: 'sq', amharic: 'am', assamese: 'as', bashkir: 'ba', basque: 'eu', bengali: 'bn', breton: 'br', burmese: 'my', cantonese: 'yue', faroese: 'fo', georgian: 'ka', gujarati: 'gu', 'haitian creole': 'ht', hausa: 'ha', hawaiian: 'haw', javanese: 'jw', khmer: 'km', lao: 'lo', latin: 'la', lingala: 'ln', luxembourgish: 'lb', malagasy: 'mg', malayalam: 'ml', maltese: 'mt', mongolian: 'mn', nynorsk: 'nn', occitan: 'oc', pashto: 'ps', punjabi: 'pa', sanskrit: 'sa', shona: 'sn', sindhi: 'sd', sinhala: 'si', somali: 'so', sundanese: 'su', tajik: 'tg', tatar: 'tt', telugu: 'te', tibetan: 'bo', turkmen: 'tk', uzbek: 'uz', yiddish: 'yi', yoruba: 'yo' };
 
 function repeats(text) { // 0 = no repetition, 1 = the same thing over and over
   const w = text.toLowerCase().replace(/[^\p{L}\p{N}' ]/gu, ' ').split(/\s+/).filter(Boolean);
@@ -441,7 +458,6 @@ async function decodeWindow(W, audio, win, opts) {
   const clip = audio.subarray(win.s, win.e), dur = clip.length / SR;
   const speech = win.speech ?? dur;
   const { input_features } = await processor(clip);
-  const cjk = /^(zh|ja|ko|yue|th|lo|km|my|bo)$/.test(opts.lang);
   const enc = (t) => t ? tokenizer.encode(' ' + t.trim(), { add_special_tokens: false }) : [];
   const english = gc.is_multilingual === false;
   const vocabIds = english ? [] : enc(opts.vocab).slice(0, 110); // multilingual Whisper takes the terms as a prompt
@@ -451,7 +467,7 @@ async function decodeWindow(W, audio, win, opts) {
     if (p.length) ids.push(tid('<|startofprev|>'), ...p);
     const prompt = p.length > 0;
     ids.push(gc.decoder_start_token_id);
-    if (gc.is_multilingual !== false) ids.push(tid(`<|${opts.lang}|>`), tid(opts.translate ? '<|translate|>' : '<|transcribe|>')); // English-only models take no language/task tokens
+    if (gc.is_multilingual !== false) ids.push(tid('<|en|>'), tid('<|transcribe|>')); // English-only models take no language/task tokens
     const lp = new LogitsProcessorList(); lp.push(new MonotonicTimestamps(tsBegin, ids.length));
     const out = await model.generate({
       inputs: input_features, decoder_input_ids: ids, return_timestamps: true, logits_processor: lp,
@@ -484,7 +500,7 @@ async function decodeWindow(W, audio, win, opts) {
       k = j;
     }
     const text = segs.map(x => x.text).join(' ');
-    const n = cjk ? text.length / 2 : wordCount(text);
+    const n = wordCount(text);
     const rep = repeats(text);
     const covered = segs.length ? Math.min(dur, segs.at(-1).end) - Math.max(0, segs[0].start) : 0;
     // problems: loops, impossible speed, or clearly too few words for the speech in the window
@@ -513,14 +529,6 @@ async function decodeWindow(W, audio, win, opts) {
   return { segs: r.segs.map(x => ({ start: win.s / SR + x.start, end: win.s / SR + x.end, text: x.text })), ok: !r.loop && !r.sparse };
 }
 
-async function detectLanguage(W, audio, win) {
-  const { tokenizer, processor, model } = W;
-  const { input_features } = await processor(audio.subarray(win.s, win.e));
-  const out = await model.generate({ inputs: input_features, decoder_input_ids: [model.generation_config.decoder_start_token_id], max_new_tokens: 1 });
-  const tok = Number(Array.from(out.data ?? out.sequences.data).at(-1));
-  const code = (tokenizer.decode([tok]) || '').replace(/[<|>]/g, '');
-  return Object.values(LANG_CODES).includes(code) ? code : 'en';
-}
 
 // ---------- main ----------
 self.onmessage = async (ev) => {
@@ -528,9 +536,9 @@ self.onmessage = async (ev) => {
   if (ev.data && ev.data.type === 'pause') { paused = true; return; }
   if (ev.data && ev.data.type === 'resume') { paused = false; return; }
   if (!ev.data.cpuRetry) paused = false;
-  const { id, audio, mode, language, translate, speakers, vocab, debug } = ev.data;
+  const { id, audio, mode, speakers, vocab, debug } = ev.data;
   const dbg = (o) => { if (debug) post({ type: 'debug', ...o }); };
-  self.__dbg = debug ? dbg : null; if (ev.data.segDtype) self.__segDtype = ev.data.segDtype; if (ev.data.autoStop) AUTO_STOP = ev.data.autoStop; if (ev.data.noPrev !== undefined) self.__noPrev = ev.data.noPrev; if (ev.data.encDtype) self.__encDtype = ev.data.encDtype; if (ev.data.hop) HOP = ev.data.hop; self.__rawDbg = !!ev.data.rawDbg; if (ev.data.biasStart !== undefined) self.__biasStart = ev.data.biasStart; if (ev.data.biasCont !== undefined) self.__biasCont = ev.data.biasCont;
+  self.__dbg = debug ? dbg : null; if (ev.data.segDtype) self.__segDtype = ev.data.segDtype; if (ev.data.autoStop) AUTO_STOP = ev.data.autoStop; if (ev.data.noPrev !== undefined) self.__noPrev = ev.data.noPrev; if (ev.data.hop) HOP = ev.data.hop; self.__rawDbg = !!ev.data.rawDbg;
   let step = 'Starting';
   const report = (stage, frac = 0) => { step = stage; post({ type: 'progress', id, stage, frac }); };
   try {
@@ -548,14 +556,6 @@ self.onmessage = async (ev) => {
     await gate();
     report('Loading model');
     let W = await getWhisper(mode);
-    let lang = LANG_CODES[language] || 'en';
-    const englishOnly = W.model.generation_config.is_multilingual === false;
-    if (englishOnly) lang = 'en';
-    else if (language === 'auto') { // vote across up to three chunks spread over the file
-      const picks = [...new Set([0, Math.floor(wins.length / 2), wins.length - 1])].map(i => wins[i]);
-      const votes = {}; for (const w of picks) { const l = await detectLanguage(W, audio, w); votes[l] = (votes[l] || 0) + (w.speech || 1); }
-      lang = Object.entries(votes).sort((a, b) => b[1] - a[1])[0][0];
-    }
     const vocabText = (vocab || '').trim() ? 'Glossary: ' + vocab.trim().replace(/\s+/g, ' ') + '.' : '';
     const terms = (vocab || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
     const resume = ev.data.resume; // picking up a paused or interrupted file: keep what is done, skip those chunks
@@ -565,7 +565,7 @@ self.onmessage = async (ev) => {
     for (let w = 0; w < wins.length; w++) {
       await gate();
       if (resume && wins[w].e / SR <= resume.at + 0.05) continue;
-      const opts = { lang, translate, vocab: vocabText, prev };
+      const opts = { vocab: vocabText, prev };
       let segs;
       try { segs = await decodeWindow(W, audio, wins[w], { ...opts, dbg }); }
       catch (e) { // graphics chip trouble: fall back to the processor and carry on
@@ -599,7 +599,7 @@ self.onmessage = async (ev) => {
       if (!sp) { let bd = Infinity; for (const t of turns) { const d = Math.min(Math.abs(t.start - sg.start), Math.abs(t.end - sg.start)); if (d < bd) { bd = d; sp = t.speaker; } } }
       sg.speaker = sp || 1;
     }
-    post({ type: 'done', id, segments, gpu: W.gpu, lang, prints });
+    post({ type: 'done', id, segments, gpu: W.gpu, prints });
   } catch (err) {
     const usedGPU = gpuOK && !ev.data.cpuRetry;
     if (usedGPU) { // graphics chip trouble (it can stop working after sleep or under memory pressure): redo the file on the processor
@@ -611,3 +611,4 @@ self.onmessage = async (ev) => {
   }
 };
 post({ type: 'ready' });
+cleanOldModels().then((freed) => { if (freed > 1e6) post({ type: 'cleaned', freed }); });
