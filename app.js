@@ -357,7 +357,7 @@ const cloud = (() => {
 })();
 
 // ---------- worker queue ----------
-const APP_VER = '2026-12-21a';
+const APP_VER = '2026-12-21b';
 let worker = null; const queue = []; let busy = null, sentId = null;
 function getWorker() {
   if (worker) return worker;

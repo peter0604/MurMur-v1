@@ -116,7 +116,7 @@ self.fetch = async (u, o) => { try { return await _fetch(u, o); } catch (e) { th
 const SR = 16000;
 
 // ---------- model files: base64 text shards, cached in IndexedDB after the first download ----------
-const SHARDS = {"onnx-community/pyannote-segmentation-3.0/onnx/model.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_quantized.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_fp16.onnx": 1, "onnx-community/distil-small.en/onnx/decoder_model_merged_quantized.onnx": "p17", "onnx-community/distil-small.en/onnx/encoder_model_q4.onnx": "p15"};
+const SHARDS = {"onnx-community/pyannote-segmentation-3.0/onnx/model.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_quantized.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_fp16.onnx": 1, "onnx-community/distil-small.en/onnx/decoder_model_merged_quantized.onnx": "p17", "onnx-community/distil-small.en/onnx/encoder_model_quantized.onnx": "p20"};
 const CACHE_VER = 'v2';
 const cacheDB = new Promise((res) => {
   try {
@@ -207,7 +207,7 @@ env.backends.onnx.wasm.wasmPaths = { mjs: BASE + 'lib/ort-wasm-simd-threaded.jse
 
 // ---------- models ----------
 const MODELS = { // one engine: Distil-Whisper Small (English). Older files' modes all map here.
-  distil: { id: 'onnx-community/distil-small.en', dtype: { encoder_model: 'q4', decoder_model_merged: 'q8' }, gpu: true },
+  distil: { id: 'onnx-community/distil-small.en', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, gpu: true }, // 8-bit encoder: ~20% fewer mistakes than 4-bit in tests
 };
 let gpuOK = null;
 let paused = false; // set by the page's Pause button; long loops wait here between steps
@@ -449,6 +449,7 @@ function repeats(text) { // 0 = no repetition, 1 = the same thing over and over
 }
 const STOCK = /^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|subtitles by.*|please subscribe.*|transcription by.*)$/i;
 const wordCount = (t) => t.split(/\s+/).filter(Boolean).length;
+const seeded = (seed) => { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }; // mulberry32
 // Whisper can get stuck saying one thing over and over inside a line ("Ted Sorenson, Ted Sorenson, Ted Sorenson...").
 // Keep one copy of a phrase of 2-6 words said 3+ times in a row, or of a single word said 4+ times; doubles stay.
 function trimLoops(text) {
@@ -484,11 +485,16 @@ async function decodeWindow(W, audio, win, opts) {
     ids.push(gc.decoder_start_token_id);
     if (gc.is_multilingual !== false) ids.push(tid('<|en|>'), tid('<|transcribe|>')); // English-only models take no language/task tokens
     const lp = new LogitsProcessorList(); lp.push(new MonotonicTimestamps(tsBegin, ids.length));
-    const out = await model.generate({
-      inputs: input_features, decoder_input_ids: ids, return_timestamps: true, logits_processor: lp,
-      max_new_tokens: Math.min(224, 446 - ids.length),
-      ...(temperature ? { do_sample: true, temperature, top_k: 0 } : {}),
-    });
+    // a retry with some randomness draws from a fixed seed (per chunk and temperature), so a file always comes out the same
+    const rnd = Math.random; if (temperature) Math.random = seeded(win.s + Math.round(temperature * 1000));
+    let out;
+    try {
+      out = await model.generate({
+        inputs: input_features, decoder_input_ids: ids, return_timestamps: true, logits_processor: lp,
+        max_new_tokens: Math.min(224, 446 - ids.length),
+        ...(temperature ? { do_sample: true, temperature, top_k: 0 } : {}),
+      });
+    } finally { Math.random = rnd; }
     const all = Array.from(out.data ?? out.sequences.data, Number);
     const seq = all.slice(ids.length);
     if (opts.dbg && self.__rawDbg) opts.dbg({ rawIds: ids.length, rawLen: all.length, head: tokenizer.decode(all.slice(0, ids.length + 12), { skip_special_tokens: false }), tail: tokenizer.decode(all.slice(-8), { skip_special_tokens: false }) });
@@ -521,7 +527,8 @@ async function decodeWindow(W, audio, win, opts) {
     // problems: loops, impossible speed, or clearly too few words for the speech in the window
     const loop = rep > 0.45 || n / Math.max(speech, 1) > 6.5 || (segs.length === 1 && STOCK.test(text) && speech > 3);
     const startGap = segs.length ? segs[0].start - (win.first ?? 0) : dur, endGap = segs.length ? (win.last ?? dur) - segs.at(-1).end : dur;
-    const sparse = speech > 4 && (n / speech < 0.9 || covered < 0.45 * speech || startGap > 4 || endGap > 4);
+    // (missing seconds at the start or end of a chunk are filled in afterwards, see below, so they need no retry)
+    const sparse = speech > 4 && (n / speech < 0.9 || covered < 0.45 * speech || (opts.fill && (startGap > 4 || endGap > 4)));
     const res = { segs, text, n, loop, sparse, rep, t: temperature };
     opts.dbg && opts.dbg({ win: [+(win.s / SR).toFixed(2), +(win.e / SR).toFixed(2)], speech: +speech.toFixed(1), temperature, prompted: !!prompt, text, loop, sparse });
     return res;
@@ -530,11 +537,12 @@ async function decodeWindow(W, audio, win, opts) {
   if (r.loop || r.sparse) {
     // retry without the carried-over context, then with some randomness; keep the best attempt
     const tries = [r];
-    for (const [p, t] of [[false, 0], [false, 0.2], [false, 0.4], [false, 0.6]]) {
+    for (const [p, t] of [...(prevIds.length ? [[false, 0]] : []), [false, 0.2], [false, 0.4], [false, 0.6]]) { // without carried text, a plain retry would only repeat the first try
       await gate(); const r2 = await run(p, t); tries.push(r2);
       if (!r2.loop && !r2.sparse) break;
     }
-    const score = (x) => (x.loop ? -1000 : 0) + (x.sparse ? -200 : 0) + Math.min(x.n, speech * 3.5) - x.rep * 50 - (x.t || 0) * 40;
+    const untimed = (x) => x.segs.length === 1 && x.n > 25; // one long line without times breaks click-to-jump and highlighting
+    const score = (x) => (x.loop ? -1000 : 0) + (x.sparse ? -200 : 0) + (untimed(x) ? -150 : 0) + Math.min(x.n, speech * 3.5) - x.rep * 50 - (x.t || 0) * 40;
     r = tries.reduce((a, b) => score(b) > score(a) ? b : a);
     if (r.loop) { // keep the words, cut the loop: drop any sentence already said in this chunk
       const seen = new Set(); r.segs = r.segs.filter(x => { const k = x.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); if (seen.has(k)) return false; seen.add(k); return true; });
