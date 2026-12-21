@@ -7,3 +7,7 @@ bench/refs_turboscribe/
 bench/out/
 upload/
 bench/__pycache__/
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/

@@ -1,7 +1,7 @@
 // Checks the exam-hint patterns in app.js against sentences that should and should not be flagged.
-// Usage: node test/hints.test.js
+// Usage: node test/hints.test.js [another file with the same patterns]
 const fs = require('fs'), path = require('path');
-const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const src = fs.readFileSync(process.argv[2] || path.join(__dirname, '..', 'app.js'), 'utf8');
 const block = src.slice(src.indexOf('const HINTS = ['), src.indexOf('];', src.indexOf('const HINTS = [')) + 2);
 const HINTS = new Function(block + '; return HINTS;')();
 const tagOf = (s) => (HINTS.find(h => h.re.test(s)) || {}).tag || null;

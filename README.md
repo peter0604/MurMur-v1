@@ -1,4 +1,36 @@
-# MurMur-v1
+# Murmur
+
+Lecture recordings to text, on your own Mac. Nothing is uploaded.
+
+## Install (or update)
+Open **Terminal** (Cmd+Space, type Terminal, Enter), paste this line, press Enter:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/peter0604/murmur-v1/main/install.sh | bash
+```
+
+It needs about 5 minutes, 3 GB of free space and no password. macOS 14 or newer (13 on Intel Macs).
+Afterwards: Cmd+Space, type **Murmur**, Enter. Running the same line again updates it and keeps your files.
+
+- **Your files:** the `Murmur` folder in your home folder. `Transcripts` has a text file per lecture; `Data` has the recordings.
+- **Remove it:** delete Murmur from Applications and the folder `~/Library/Application Support/Murmur`. Your files stay in `~/Murmur`.
+- **Something wrong?** The log is `~/Library/Application Support/Murmur/murmur.log`.
+
+## Working on it
+```bash
+uv run pytest            # everything; page tests need Node with Playwright
+uv run python -m murmur  # start it from here
+```
+Design, choices and a map of the code: [docs/superpowers/specs](docs/superpowers/specs/2026-12-21-murmur-python-mac-design.md).
+
+Models, downloaded by the installer: [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA
+(CC BY 4.0, [ONNX version](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx)),
+[pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) (MIT),
+[WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) (CC BY 4.0).
+
+---
+
+# The browser version (backup)
 
 Working copy and test bench for **Murmur Transcribe**, an in-browser lecture transcription app.
 
