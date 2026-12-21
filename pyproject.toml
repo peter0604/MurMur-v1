@@ -1,0 +1,36 @@
+[project]
+name = "murmur"
+description = "Lecture recordings to text, on your own Mac"
+dynamic = ["version"]
+requires-python = "==3.12.*"
+dependencies = [
+    "av==19.1.0",
+    "certifi",
+    "kaldi-native-fbank==1.24.0",
+    "numpy==2.5.5",
+    "onnx-asr==0.13.0",
+    "onnxruntime==1.32.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'", # the last one for Intel Macs
+    "starlette==1.11.2",
+    "uvicorn==0.58.0",
+]
+
+[project.scripts]
+murmur = "murmur.__main__:main"
+
+[dependency-groups]
+dev = ["httpx", "pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "murmur/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["murmur"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore:.*Stream.*is deprecated"]

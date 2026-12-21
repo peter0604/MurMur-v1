@@ -1,0 +1,139 @@
+"""Start Murmur: the server in the background of this process, the page in the browser. Run again: just opens the page."""
+import argparse
+import json
+import logging
+import logging.handlers
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+
+import uvicorn
+
+from . import __version__, paths
+from .engine.pipeline import Engine
+from .jobs import Jobs
+from .library import Library
+from .server import create_app
+
+PORTS = range(47800, 47806)
+IDLE = 12 * 3600  # seconds without an open page and with nothing to do before Murmur closes itself
+
+
+def ask(port, path, post=False):
+    """A Murmur already running on this port answers; anything else gives None."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST" if post else "GET", headers={"X-Murmur": "1"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=2) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
+def running():
+    for port in PORTS:
+        hello = ask(port, "/api/hello")
+        if isinstance(hello, dict) and hello.get("app") == "murmur":
+            return port, hello.get("version")
+    return None, None
+
+
+def free_port():
+    for port in PORTS:
+        with socket.socket() as s:
+            if sys.platform != "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    sys.exit("Murmur could not start: ports 47800-47805 are all in use.")
+
+
+def show(port):
+    url = f"http://127.0.0.1:{port}/"
+    if sys.platform == "darwin":
+        subprocess.run(["open", url])
+    else:
+        webbrowser.open(url)
+
+
+def check():
+    """Transcribe a short sample. Any problem on this Mac shows up here, not in the middle of the first lecture."""
+    if not Engine().try_out():
+        sys.exit("The speech engine starts on this Mac but does not hear speech correctly.")
+    print("  The speech engine works on this Mac.")
+
+
+def main():
+    options = argparse.ArgumentParser(prog="murmur")
+    options.add_argument("--no-browser", action="store_true", help="start without opening the page")
+    options.add_argument("--background", action="store_true", help="start and return at once (used by the Murmur icon)")
+    options.add_argument("--check", action="store_true", help="only try the speech engine out (used by the installer)")
+    args = options.parse_args()
+    if args.check:
+        return check()
+
+    port, version = running()
+    if port and version == __version__:
+        return None if args.no_browser else show(port)
+    if port:  # an older version is still open: let it save and close
+        ask(port, "/api/quit", post=True)
+        for _ in range(60):
+            if not running()[0]:
+                break
+            time.sleep(0.5)
+
+    paths.support().mkdir(parents=True, exist_ok=True)
+    if args.background:  # a process of its own, so the icon can be clicked again to open the page
+        with open(paths.support() / "start.log", "w") as out:
+            subprocess.Popen([sys.executable, "-m", "murmur"], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        return None
+    to_file = logging.handlers.RotatingFileHandler(paths.support() / "murmur.log", maxBytes=1_000_000, backupCount=1, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, handlers=[to_file], format="%(asctime)s %(levelname)s %(message)s")
+    log = logging.getLogger("murmur")
+
+    port = free_port()
+    library = Library(paths.library())
+    jobs = Jobs(library, Engine())
+    server = None
+
+    def quit():
+        server.should_exit = True
+
+    app = create_app(library, jobs, quit)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, access_log=False, timeout_graceful_shutdown=3))
+
+    def watch():
+        while not server.started:
+            time.sleep(0.05)
+            if server.should_exit:
+                return
+        log.info("Murmur %s on port %s, files in %s", __version__, port, library.root)
+        if not args.no_browser:
+            show(port)
+        while not server.should_exit:
+            time.sleep(5)
+            if not jobs.busy() and time.monotonic() - app.state.seen.last > IDLE:
+                log.info("closing: no page open and nothing to do")
+                quit()
+
+    threading.Thread(target=watch, daemon=True).start()
+    jobs.start()
+    # The server closes tidily on this signal (logging out, shutting the Mac down) and then sends it again, which would end
+    # this process before jobs.stop() has saved the transcript in progress.
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    try:
+        server.run()
+    finally:
+        jobs.stop()
+        log.info("closed")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+#!/bin/bash
+# What the Murmur icon runs: starts Murmur if it is not running and opens its page.
+PYTHON="$HOME/Library/Application Support/Murmur/venv/bin/python"
+if ! [ -x "$PYTHON" ]; then
+  osascript -e 'display alert "Murmur is not installed completely" message "Run the install command again."'
+  exit 1
+fi
+cd / && exec "$PYTHON" -m murmur --background
