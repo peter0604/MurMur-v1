@@ -116,7 +116,7 @@ self.fetch = async (u, o) => { try { return await _fetch(u, o); } catch (e) { th
 const SR = 16000;
 
 // ---------- model files: base64 text shards, cached in IndexedDB after the first download ----------
-const SHARDS = {"onnx-community/pyannote-segmentation-3.0/onnx/model.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_quantized.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_fp16.onnx": 1, "onnx-community/distil-small.en/onnx/decoder_model_merged_quantized.onnx": "p17", "onnx-community/distil-small.en/onnx/encoder_model_quantized.onnx": "p20"};
+const SHARDS = {"onnx-community/pyannote-segmentation-3.0/onnx/model.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_quantized.onnx": 1, "onnx-community/wespeaker-voxceleb-resnet34-LM/onnx/model_fp16.onnx": 1, "onnx-community/distil-small.en/onnx/decoder_model_merged_quantized.onnx": "p17", "onnx-community/distil-small.en/onnx/encoder_model_q4.onnx": "p15"};
 const CACHE_VER = 'v2';
 const cacheDB = new Promise((res) => {
   try {
@@ -207,7 +207,7 @@ env.backends.onnx.wasm.wasmPaths = { mjs: BASE + 'lib/ort-wasm-simd-threaded.jse
 
 // ---------- models ----------
 const MODELS = { // one engine: Distil-Whisper Small (English). Older files' modes all map here.
-  distil: { id: 'onnx-community/distil-small.en', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, gpu: true }, // 8-bit encoder: ~20% fewer mistakes than 4-bit in tests
+  distil: { id: 'onnx-community/distil-small.en', dtype: { encoder_model: 'q4', decoder_model_merged: 'q8' }, gpu: true }, // the 8-bit encoder tests better but does not fit the artifact's 256 MB limit
 };
 let gpuOK = null;
 let paused = false; // set by the page's Pause button; long loops wait here between steps
