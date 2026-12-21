@@ -6,3 +6,4 @@ bench/refs/
 bench/refs_turboscribe/
 bench/out/
 upload/
+bench/__pycache__/
