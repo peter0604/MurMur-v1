@@ -74,10 +74,10 @@ class Jobs:
             if f["status"] != "paused":
                 return
             self.library.touch(f, status="working" if self.current == id else "queued", held=False)
-            self.library.save(f)
             if self.current != id:
                 self.queue = [id] + [i for i in self.queue if i != id]
             self.change.notify_all()
+            self.library.save(f)
 
     def again(self, id):
         with self.change:
@@ -86,11 +86,18 @@ class Jobs:
                 raise ValueError("The recording itself is not kept for this file.")
             if f["status"] not in ("done", "error"):
                 raise ValueError("This file is already being transcribed.")
+            old = dict(f)
             terms = self.library.folders.get(f["folder"], {}).get("vocab")
             if terms:  # the course's list may have grown since the first time
                 f["settings"] = {**f["settings"], "vocab": terms}
-            f.update(status="queued", stage="", note="", resumeAt=0, resumeFrac=0, speakerNames={}, autoNames={}, voices={})
-            self.library.save_lines(f, [])
+            f.update(status="queued", stage="", note="", resumeFrac=0, speakerNames={}, autoNames={}, voices={})
+            try:
+                self.library.save(f)
+                self.library.save_lines(f, [])
+            except OSError:  # not saved: everything stays as it was
+                f.clear()
+                f.update(old)
+                raise
             self.queue.append(id)
             self.change.notify_all()
 
@@ -150,8 +157,11 @@ class Jobs:
         path = lib.audio_path(id)
         if not path:
             raise AudioError("The recording is missing from the Murmur folder.")
-        lines, saved = lib.lines(id), float("-inf")
-        resume = {"at": f["resumeAt"], "segments": lines} if f["resumeAt"] and lines else None
+        lines, reached = lib.progress(id)
+        if not (lines and reached):
+            lines, reached = [], 0
+        resume = {"at": reached, "segments": lines} if lines else None
+        saved = float("-inf")
         began = [None, 0.0]  # when transcribing itself began and from what share, for the time left
 
         def check():
@@ -159,11 +169,11 @@ class Jobs:
                 while id in lib.files and f["status"] == "paused" and not self.stopping:
                     if not f.get("held"):
                         lib.touch(f, held=True)
-                        lib.save_lines(f, lines)
+                        lib.save_lines(f, lines, at=reached)
                         self._keep_awake(False)
                     self.change.wait()
                 if self.stopping and id in lib.files:
-                    lib.save_lines(f, lines)
+                    lib.save_lines(f, lines, at=reached)
                 if self.stopping or id not in lib.files:
                     raise Cancelled
                 self._keep_awake(True)
@@ -175,13 +185,14 @@ class Jobs:
                     lib.touch(f, **(now if f["status"] == "working" else {}))
 
         def partial(new, at, frac):
-            nonlocal lines, saved
+            nonlocal lines, reached, saved
             with self.change:
                 if id not in lib.files:
                     return
-                lines = self.live[id] = new
+                lines, reached = new, at
+                self.live[id] = new
                 f["textRev"] = f.get("textRev", 0) + 1
-                f.update(resumeAt=at, resumeFrac=frac)
+                f["resumeFrac"] = frac
                 if began[0] is None:
                     began[:] = time.monotonic(), frac
                 left = (time.monotonic() - began[0]) / (frac - began[1]) * (1 - frac) if frac > began[1] else 0
@@ -190,7 +201,7 @@ class Jobs:
                     f["stage"] += f" · ~{left:.0f} s left" if left < 90 else f" · ~{left / 60:.0f} min left"
                 if time.monotonic() - saved > SAVE_EVERY:
                     saved = time.monotonic()
-                    lib.save_lines(f, lines)
+                    lib.save_lines(f, lines, at=reached)
 
         s = f["settings"]
         speakers = s.get("speakers") or None
@@ -200,12 +211,13 @@ class Jobs:
         check()
         with self.change:
             f.update(
-                status="done", stage="", resumeAt=0, resumeFrac=0, duration=result["duration"], note=result["note"],
+                status="done", stage="", resumeFrac=0, duration=result["duration"], note=result["note"],
                 voices={str(k): voicebook.encode(v) for k, v in result["voices"].items()},
             )  # fmt: skip
             f.pop("held", None)
             voicebook.recognise(f, lib.folders.get(f["folder"]))
             lib.save_lines(f, result["segments"], copy=True)
+            lib.learn_names(f)
 
     def _keep_awake(self, on):
         """The Mac should not fall asleep in the middle of a lecture."""

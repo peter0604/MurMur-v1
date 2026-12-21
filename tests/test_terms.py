@@ -20,7 +20,15 @@ def fix(terms, line):
         ("Thucydides", '"Thucidides," he said', '"Thucydides," he said'),
         ("Marx", "He marks the exam.", "He marks the exam."),
         ("Concert of Europe", "the concert of Europe held", "the Concert of Europe held"),
-        ("realpolitik", "This is real politic, right?", "This is realpolitik, right?"),
+        ("realpolitik", "This is reelpolitik, right?", "This is realpolitik, right?"),
+        ("Concert of Europe", "the concept of Europe changed", "the concept of Europe changed"),
+        ("social contract", "less social contact", "less social contact"),
+        ("Cold War", "The cold was terrible.", "The cold was terrible."),
+        ("prime minister", "Two prime ministers met.", "Two prime ministers met."),
+        ("Habsburg", "The Habsburgs ruled.", "The Habsburgs ruled."),
+        ("Westphalia", "the Westphalian order", "the Westphalian order"),
+        ("John Locke", "Then John Lock wrote it.", "Then John Locke wrote it."),
+        ("Stalin", "He was stalling again.", "He was stalling again."),
         ("Morgenthau", "In the morning they thought.", "In the morning they thought."),
         ("", "Nothing changes.", "Nothing changes."),
         ("Morgenthau", "", ""),
@@ -49,14 +57,15 @@ def test_box_accepts_commas_semicolons_and_lines():
 
 
 def test_same_answers_as_the_browser_version(tmp_path):
-    """The browser version's rules were tested on real lectures; the Python ones must agree with them."""
+    """The browser version's rules were tested on real lectures. The Python ones agree with them, except that they also
+    leave everyday phrases and longer forms of a term alone (tested above)."""
     root = Path(__file__).parent.parent
     src = (root / "worker.js").read_text()
     start, end = src.index("const deaccent"), src.index("// OpenAI's reference decoder")
     lines = [
         "Hans Morgantau and Kenneth Walls argued.", "The Kneset passed it; the Knesset's vote.", "Histadrut leaders met Ben Gurion.",
-        "real politic is not Realpolitik", "Thucidides, Thucydidis and lucid ideas", "He marks Marks's marx", "a plain sentence 1648 (yes).",
-        "the Concert of Your Up", "mapai and Mapam", "Westfalia, West failure, Westphalian order",
+        "reelpolitik is not Realpolitik", "Thucidides, Thucydidis and lucid ideas", "He marks Marks's marx", "a plain sentence 1648 (yes).",
+        "the concert of Europe", "mapai and Mapam", "Westfalia and Vestphalia",
     ]  # fmt: skip
     terms = ["Morgenthau", "Waltz", "Knesset = כנסת", "הסתדרות", "Ben-Gurion", "realpolitik", "Thucydides", "Marx", "Concert of Europe", "Mapai = מפא״י", "Westphalia"]
     import json

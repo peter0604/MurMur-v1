@@ -1,5 +1,8 @@
 """The queue, the files on disk and the web server together, with a stand-in for the speech engine."""
 import json
+import os
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -8,7 +11,12 @@ import pytest
 from murmur import voicebook
 from murmur.engine.audio import AudioError
 from murmur.jobs import Jobs
-from murmur.library import Library
+from murmur.library import Library, _write
+
+from conftest import FakeEngine
+
+
+LINES = ["Line 1.", "Line 2.", "Line 3."]
 
 
 def until(test, seconds=5):
@@ -104,6 +112,46 @@ def test_closing_and_opening_again_goes_on_where_it_stopped(web, engine, jobs, l
     assert [x["text"] for x in again.lines(id)] == ["Line 1.", "Line 2.", "Line 3."]
 
 
+@pytest.mark.parametrize("change", ["rename", "move", "name a speaker", "nothing"])
+def test_a_crash_never_leaves_a_hole_or_doubled_text(web, engine, library, monkeypatch, change):
+    """The power goes at any moment: what is on disk then must go on to the same transcript."""
+    monkeypatch.setattr("murmur.jobs.SAVE_EVERY", 0 if change == "nothing" else 1000)
+    folder = web.post("/api/folders", json={"name": "IR"}).json()["id"]
+    snapshots, write = [], _write
+
+    def snapshot(path, value):
+        write(path, value)
+        snapshots.append({p.relative_to(library.root): p.read_bytes() for p in library.root.rglob("*") if p.is_file()})
+
+    id = send(web, settings={"speakers": "auto"})
+    monkeypatch.setattr("murmur.library._write", snapshot)
+    for n in (1, 2):
+        engine.go.release()
+        until(lambda n=n: len(web.get(f"/api/files/{id}").json()["segments"]) == n)
+        if change == "rename":
+            web.patch(f"/api/files/{id}", json={"name": f"New {n}"})
+        elif change == "move":
+            web.patch(f"/api/files/{id}", json={"folder": folder})
+        elif change == "name a speaker":
+            web.post(f"/api/files/{id}/speakers/1", json={"name": "Dana"})
+    assert len(snapshots) >= 2
+    monkeypatch.setattr("murmur.library._write", write)
+    for i, files in enumerate(snapshots):
+        root = library.root.parent / f"after crash {i}"
+        for name, content in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(content)
+        after, quick = Library(root), FakeEngine()
+        for _ in range(3):
+            quick.go.release()
+        jobs = Jobs(after, quick)
+        jobs.start()
+        until(lambda a=after: a.files[id]["status"] == "done")
+        jobs.stop()
+        assert [x["text"] for x in after.lines(id)] == LINES
+    finished(web, engine, id, 1)
+
+
 @pytest.mark.parametrize("error, says", [(AudioError("There is no sound in this file."), "no sound"), (RuntimeError("boom"), "boom"), (OSError(28, "full"), "disk is full")])
 def test_a_bad_recording_is_reported_and_the_next_one_still_runs(web, engine, error, says):
     engine.error = error
@@ -119,7 +167,7 @@ def test_a_bad_recording_is_reported_and_the_next_one_still_runs(web, engine, er
 def test_edit_rename_move_and_search(web, engine, library):
     id = send(web, "Week 1.m4a")
     finished(web, engine, id)
-    assert web.patch(f"/api/files/{id}", json={"texts": ["Kant  said so.", "", "Line 3."]}).status_code == 200
+    assert web.patch(f"/api/files/{id}", json={"texts": ["Kant  said so.", "", "Line 3."], "before": LINES}).status_code == 200
     assert web.get("/api/search", params={"q": "KANT"}).json()["ids"] == [id]
     assert web.get("/api/search", params={"q": "line 2"}).json()["ids"] == []
     folder = web.post("/api/folders", json={"name": "A/B: intro"}).json()["id"]
@@ -127,7 +175,7 @@ def test_edit_rename_move_and_search(web, engine, library):
     copies = [str(p.relative_to(library.copies)) for p in library.copies.rglob("*.txt")]
     assert copies == ["A_B_ intro/Week 1_ Kant_.txt"]
     assert "Kant said so. Line 3." in (library.copies / copies[0]).read_text()
-    assert web.patch(f"/api/files/{id}", json={"texts": ["one"]}).status_code == 409  # stale page
+    assert web.patch(f"/api/files/{id}", json={"texts": ["one"], "before": LINES}).status_code == 409  # stale page
     web.delete(f"/api/files/{id}")
     assert list(library.copies.rglob("*")) == []
 
@@ -155,6 +203,17 @@ def test_a_lecturer_named_once_is_recognised_in_the_next_lecture(web, engine):
     assert status(web, c)["speakerNames"] == {}
 
 
+def test_a_name_given_while_transcribing_is_remembered_too(web, engine):
+    folder = web.post("/api/folders", json={"name": "IR"}).json()["id"]
+    a = send(web, "1.mp3", folder=folder, settings={"speakers": "auto"})
+    engine.go.release()
+    until(lambda: web.get(f"/api/files/{a}").json()["segments"])
+    web.post(f"/api/files/{a}/speakers/1", json={"name": "Dr. Cohen"})
+    finished(web, engine, a, 2)
+    f = finished(web, engine, send(web, "2.mp3", folder=folder, settings={"speakers": "auto"}))
+    assert f["speakerNames"] == {"1": "Dr. Cohen"}
+
+
 def test_different_voices_are_not_mixed_up():
     r = np.random.default_rng(0)
     a, b = r.normal(size=(2, 256))
@@ -176,6 +235,36 @@ def test_merge_continues_the_times_and_keeps_the_lecturer_as_one_person(web, eng
     m = web.post("/api/merge", json={"ids": [a, b], "name": "Lecture"}).json()
     assert [(x["start"], x["speaker"]) for x in web.get(f"/api/files/{m['id']}").json()["segments"]] == [(0, 1), (2, 2), (30, 3), (32, 1)]
     assert (m["speakerNames"], m["duration"], m["hasAudio"], len(library.files)) == ({"1": "Dr. Cohen"}, 60, False, 3)
+
+
+def test_merge_never_puts_words_under_another_name(library):
+    """Part 2 is mostly a student's presentation."""
+    cohen, dana = np.eye(256)[0], np.eye(256)[1]
+    line = lambda t, k, text: {"start": t, "end": t + 1.0, "speaker": k, "text": text}  # noqa: E731
+
+    def merged(names1, names2, voices=True, lecturer=1, student=2):
+        p1 = library.add("p1", "Part 1", status="done", duration=10, speakerNames=names1, voices={"1": voicebook.encode(cohen)} if voices else {})
+        p2 = library.add("p2", "Part 2", status="done", duration=10, speakerNames=names2,
+                         voices={str(lecturer): voicebook.encode(cohen), str(student): voicebook.encode(dana)} if voices else {})  # fmt: skip
+        library.save_lines(p1, [line(0, 1, "long words of the lecturer")])
+        library.save_lines(p2, [line(0, student, "long long words of the student"), line(2, lecturer, "thank you")])
+        f = library.merge(["p1", "p2"], "")
+        return [f["speakerNames"].get(str(x["speaker"]), x["speaker"]) for x in library.lines(f["id"])]
+
+    assert merged({"1": "Dr. Cohen"}, {"1": "Dr. Cohen", "2": "Dana"}) == ["Dr. Cohen", "Dana", "Dr. Cohen"]
+    assert merged({"1": "Dr. Cohen"}, {"1": "Dr. Cohen", "2": "Dana"}, voices=False) == ["Dr. Cohen", "Dana", "Dr. Cohen"]
+    assert merged({"1": "Dr. Cohen"}, {"2": "Dana"}, voices=False) == ["Dr. Cohen", "Dana", 3]
+    assert merged({"1": "Dr. Cohen"}, {"1": "dr. cohen"}, voices=False) == ["Dr. Cohen", 2, "Dr. Cohen"]
+    assert merged({"1": "Dr. Cohen"}, {}) == ["Dr. Cohen", 2, "Dr. Cohen"]  # nobody named in part 2: told apart by voice
+    assert merged({}, {}) == [1, 2, 1]
+
+
+def test_an_edit_from_an_old_tab_does_not_wipe_a_newer_one(web, engine):
+    id = send(web)
+    finished(web, engine, id)
+    assert web.patch(f"/api/files/{id}", json={"texts": ["Newer.", *LINES[1:]], "before": LINES}).status_code == 200
+    assert web.patch(f"/api/files/{id}", json={"texts": [*LINES[:2], "Older."], "before": LINES}).status_code == 409
+    assert [x["text"] for x in web.get(f"/api/files/{id}").json()["segments"]] == ["Newer.", *LINES[1:]]
 
 
 def test_other_websites_are_kept_out(web):
@@ -220,7 +309,47 @@ def test_a_full_disk_never_damages_what_was_saved(web, engine, library, monkeypa
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr("murmur.library.os.fsync", full)
-    r = web.patch(f"/api/files/{id}", json={"texts": ["a", "b", "c"]})
+    r = web.patch(f"/api/files/{id}", json={"texts": ["a", "b", "c"], "before": LINES})
     assert r.status_code == 507 and "disk is full" in r.json()["error"]
     assert (library.data / id / "lines.json").read_text() == before
     assert not list(library.data.rglob("*.new"))
+
+
+def test_after_a_full_disk_everything_can_be_tried_again(web, engine, library, jobs, monkeypatch):
+    a, b = send(web, "a.mp3"), send(web, "b.mp3")
+    finished(web, engine, a)
+    finished(web, engine, b)
+    real = os.fsync
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("murmur.library.os.fsync", full)
+    assert web.post(f"/api/files/{a}/again").status_code == 507
+    assert status(web, a)["status"] == "done" and web.get(f"/api/files/{a}").json()["segments"]
+    assert web.post("/api/files", params={"name": "c.mp3"}, content=b"x").status_code == 507
+    assert web.post("/api/merge", json={"ids": [a, b]}).status_code == 507
+    assert set(library.files) == {a, b} == {p.name for p in library.data.iterdir() if p.is_dir()}
+    monkeypatch.setattr("murmur.library.os.fsync", real)
+    assert web.post(f"/api/files/{a}/again").status_code == 200
+    engine.go.release()
+    until(lambda: status(web, a)["resumeFrac"] > 0)
+    web.post(f"/api/files/{a}/pause")
+    until(lambda: status(web, a).get("held"))
+    monkeypatch.setattr("murmur.library.os.fsync", full)
+    web.post(f"/api/files/{a}/resume")
+    monkeypatch.setattr("murmur.library.os.fsync", real)
+    finished(web, engine, a, 2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix signals")
+def test_shutting_down_the_computer_closes_murmur_properly(tmp_path):
+    env = {**os.environ, "MURMUR_HOME": str(tmp_path / "home"), "HOME": str(tmp_path)}
+    p = subprocess.Popen([sys.executable, "-m", "murmur", "--no-browser"], env=env)
+    try:
+        log = lambda: "".join(x.read_text() for x in tmp_path.rglob("murmur.log"))  # noqa: E731
+        until(lambda: "on port" in log(), 20)
+        p.terminate()
+        assert p.wait(10) == 0 and "closed" in log()
+    finally:
+        p.kill()

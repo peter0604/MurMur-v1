@@ -20,8 +20,9 @@ def _common_words():
 
 
 def is_common(word):
-    """An everyday word, which is never changed into a term ("marks" never becomes "Marx")."""
-    return re.sub(r"[^\w'’-]", "", word) in _common_words()
+    """An everyday word, also with an ending ("stalling")."""
+    word, words = re.sub(r"[^\w'’-]", "", word), _common_words()
+    return word in words or (word.islower() and any(word.endswith(e) and len(word) - len(e) > 2 and word[: -len(e)] in words for e in ("s", "es", "ed", "ing")))
 
 
 def _plain(s):
@@ -110,14 +111,19 @@ class Fixer:
         plain = _plain(core)
         if not plain:
             return
-        everyday = len(span) == 1 and is_common(core)
+        # Never touched: everyday words ("marks" is not Marx, "social contact" is not a social contract) and longer forms
+        # of the term itself (Habsburgs, prime ministers). But several capitals in a row are a name: "John Lock" is Locke.
+        words = core.split()
+        name = len(words) > 1 and all(w[0].isupper() for w in words)
+        everyday = (all(map(is_common, words)) and not name) or (term.plain and plain != term.plain and plain.startswith(term.plain))
         if not term.latin:
             key = _latin_consonants(core)
             close = distance(key, term.key) <= 1 and abs(len(key) - len(term.key)) <= 1 if len(term.key) >= 4 else key == term.key
             spelled = core if close and not everyday else None
         elif plain == term.plain:  # already right: at most fix the capitals, and keep other terms off these words
             used.update(span)
-            spelled = term.latin if core != term.latin and term.latin[0].isupper() and not everyday else core
+            capitals = term.latin[0].isupper() and not (len(span) == 1 and is_common(core))
+            spelled = term.latin if capitals else core
         else:
             key = sound_key(core)
             alike = 1 - distance(key, term.key) / max(len(key), len(term.key), 1)

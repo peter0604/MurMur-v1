@@ -19,7 +19,7 @@ log = logging.getLogger("murmur")
 
 DEFAULTS = {
     "fileName": "", "duration": 0, "status": "queued", "stage": "", "folder": "", "settings": {}, "note": "", "speakerNames": {}, "autoNames": {},
-    "voices": {}, "mergedFrom": None, "resumeAt": 0, "resumeFrac": 0, "audio": None, "audioSize": 0, "copy": None,
+    "voices": {}, "mergedFrom": None, "resumeFrac": 0, "audio": None, "audioSize": 0, "copy": None,
 }  # fmt: skip
 PRIVATE = {"voices", "copy", "audio"}  # not sent to the page
 
@@ -94,11 +94,16 @@ class Library:
             }
 
     def lines(self, id):
+        return self.progress(id)[0]
+
+    def progress(self, id):
+        """The lines, and up to which second they reach if the recording is not finished (0: finished, or nothing yet)."""
         self.get(id)
         try:
-            return json.loads((self.data / id / "lines.json").read_text("utf-8"))
+            saved = json.loads((self.data / id / "lines.json").read_text("utf-8"))
         except FileNotFoundError:
-            return []
+            return [], 0
+        return (saved["lines"], saved["at"]) if isinstance(saved, dict) else (saved, 0)
 
     def audio_path(self, id):
         f = self.get(id)
@@ -125,11 +130,12 @@ class Library:
         with self.lock:
             f.update(changes)
 
-    def save_lines(self, f, lines, copy=False):
+    def save_lines(self, f, lines, copy=False, at=0):
+        """`at` is part of the same file as the lines, so after a crash the two always belong together."""
         with self.lock:
             if f["id"] not in self.files:
                 return  # deleted meanwhile
-            _write(self.data / f["id"] / "lines.json", lines)
+            _write(self.data / f["id"] / "lines.json", {"at": at, "lines": lines} if at else lines)
             self._text.pop(f["id"], None)
             f["textRev"] = f.get("textRev", 0) + 1
             self.save(f, copy)
@@ -143,7 +149,12 @@ class Library:
             if f["folder"] not in self.folders:
                 f["folder"] = ""
             self.files[id] = f
-            self.save(f)
+            try:
+                self.save(f)
+            except OSError:
+                del self.files[id]
+                shutil.rmtree(self.data / id, ignore_errors=True)
+                raise
         return f
 
     def delete(self, id):
@@ -165,11 +176,11 @@ class Library:
         voicebook.recognise(f, self.folders.get(f["folder"]))
         self.save(f, copy=True)
 
-    def edit(self, id, texts):
-        """Your corrections: one text per line, in order. A line you emptied goes away."""
+    def edit(self, id, texts, before):
+        """Your corrections: one text per line, in order. A line you emptied goes away. `before`: the texts you started from."""
         with self.lock:
             f, lines = self.get(id), self.lines(id)
-            if f["status"] not in ("done", "error") or len(texts) != len(lines):
+            if f["status"] not in ("done", "error") or before != [x["text"] for x in lines] or len(texts) != len(lines):
                 raise ValueError("The transcript changed meanwhile. Open it again and repeat the edit.")
             lines = [{**line, "text": " ".join(str(t).split())} for line, t in zip(lines, texts)]
             self.save_lines(f, [x for x in lines if x["text"]], copy=True)
@@ -196,21 +207,31 @@ class Library:
     def name_speaker(self, id, k, name):
         """Rename speaker k ("" brings back "Speaker k"). Returns what was learned: how many other lectures got the name."""
         with self.lock:
-            f, folder = self.get(id), None
+            f = self.get(id)
             folder = self.folders.get(f["folder"])
             f["speakerNames"].pop(k, None)
             f["autoNames"].pop(k, None)
             if name:
                 f["speakerNames"][k] = name
-            learned, others = voicebook.learn(f, k, name, folder), 0
+            learned = voicebook.learn(f, k, name, folder)
             self.save(f, copy=True)
-            if learned:
-                self._save_folders()
-                for g in self.files.values():
-                    if name and g is not f and g["folder"] == f["folder"] and g["status"] == "done" and voicebook.recognise(g, folder):
-                        self.save(g, copy=True)
-                        others += 1
+            others = self._spread(f, folder) if learned else 0
             return {"learned": learned and bool(name), "others": others, "inFolder": bool(folder)}
+
+    def learn_names(self, f):
+        """A finished recording: remember the voices you named while it was still being transcribed."""
+        with self.lock:
+            folder = self.folders.get(f["folder"])
+            if any([voicebook.learn(f, k, name, folder) for k, name in f["speakerNames"].items() if k not in f["autoNames"]]):
+                self._spread(f, folder)
+
+    def _spread(self, f, folder):
+        """The folder's voices changed: name them in its other lectures too. Returns in how many."""
+        self._save_folders()
+        named = [g for g in self.files.values() if g is not f and g["folder"] == f["folder"] and g["status"] == "done" and voicebook.recognise(g, folder)]
+        for g in named:
+            self.save(g, copy=True)
+        return len(named)
 
     # ---------- joining the parts of one lecture ----------
     def merge(self, ids, name):
@@ -218,30 +239,24 @@ class Library:
             parts = [self.get(i) for i in ids]
             if len(parts) < 2 or any(f["status"] != "done" or not self.lines(f["id"]) for f in parts):
                 raise ValueError("Only finished transcripts can be merged.")
-            at, following, lines, names, prints = 0.0, 2, [], {}, {}
+            at, lines, people = 0.0, [], []
             for f in parts:
                 own = self.lines(f["id"])
-                said = {}
-                for x in own:
-                    if x.get("speaker"):
-                        said[x["speaker"]] = said.get(x["speaker"], 0) + len(x["text"].split())
-                # the main voice of every part is the same person (the lecturer); the others get numbers of their own
-                main, number = max(said, key=said.get, default=0), {}
-                for k in said:
-                    number[k] = 1 if k == main else following
-                    following += k != main
-                    n = str(number[k])
-                    names[n] = names.get(n) or f["speakerNames"].get(str(k))
-                    prints[n] = prints.get(n) or f["voices"].get(str(k))
+                number = voicebook.join(people, f, own)
                 for x in own:
                     line = {**x, "start": round(x["start"] + at, 2), "end": round(x["end"] + at, 2)}
                     lines.append({**line, "speaker": number[x["speaker"]]} if x.get("speaker") else line)
                 at += max(f["duration"], own[-1]["end"])
             f = self.add(
                 self.new_id(), name or parts[0]["name"] + " (full)", duration=at, status="done", folder=parts[0]["folder"], settings=parts[0]["settings"],
-                speakerNames={k: v for k, v in names.items() if v}, voices={k: v for k, v in prints.items() if v}, mergedFrom=[p["name"] for p in parts],
+                speakerNames={str(n): p["name"] for n, p in enumerate(people, 1) if p["name"]},
+                voices={str(n): p["print"] for n, p in enumerate(people, 1) if p["print"]}, mergedFrom=[p["name"] for p in parts],
             )  # fmt: skip
-            self.save_lines(f, lines, copy=True)
+            try:
+                self.save_lines(f, lines, copy=True)
+            except OSError:
+                self.delete(f["id"])
+                raise
             return f
 
     # ---------- the readable copy ----------

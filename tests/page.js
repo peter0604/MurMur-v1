@@ -56,6 +56,13 @@ const check = (ok, name, detail = '') => { if (!ok) failed++; console.log(`${ok 
   await page.click('#editBtn'); await type(1, 'This is on the final.'); await page.waitForTimeout(1500); await page.click('[data-act=back]'); await toast('Transcript saved');
   await page.click('text=Week 1 part 1'); await page.waitForSelector('#tvBody .seg');
   check(await line(0) === 'Sovereignty means final authority.' && await line(1) === 'This is on the final.', 'edits are kept, also when leaving without saving');
+  await page.click('#editBtn'); await page.click('.seg[data-i="3"]'); await page.keyboard.press('Home'); await page.keyboard.type('Here is'); await page.keyboard.press('Enter');
+  await page.click('#editBtn'); await toast('Transcript saved'); await until(() => !document.querySelector('.editing'));
+  check((await line(3)).startsWith('Here is A question'), 'Enter inside a line does not glue words together', await line(3));
+  await page.click('#editBtn'); await page.evaluate(() => { const s = document.querySelectorAll('#tvBody .seg'), r = document.createRange(); r.setStartBefore(s[0]); r.setEndAfter(s[1]); getSelection().removeAllRanges(); getSelection().addRange(r); });
+  await page.keyboard.press('ControlOrMeta+c'); await page.click('.seg[data-i="4"]'); await page.keyboard.press('End'); await page.keyboard.press('ControlOrMeta+v');
+  await page.click('#editBtn'); await until(() => !document.querySelector('.editing') || document.querySelector('#dCopy[open]'));
+  check((await page.$$('#tvBody .seg')).length === 6 && !(await page.isVisible('#dCopy')) && (await line(4)).includes('Yes, exactly.'), 'lines pasted into another line can be saved', await line(4));
   await page.route('**/api/files/*', r => r.request().method() === 'PATCH' ? r.fulfill({ status: 507, json: { error: 'The disk is full.' } }) : r.fallback());
   await page.click('#editBtn'); await type(2, 'Precious words.'); await page.click('#editBtn'); await page.waitForSelector('#dCopy[open]');
   check((await page.inputValue('#copyTa')).includes('Precious words.') && (await text('#copyNote')).includes('disk is full'), 'edits that cannot be saved are shown, not lost');

@@ -3,6 +3,7 @@ import argparse
 import json
 import logging
 import logging.handlers
+import signal
 import socket
 import subprocess
 import sys
@@ -124,6 +125,9 @@ def main():
 
     threading.Thread(target=watch, daemon=True).start()
     jobs.start()
+    # The server closes tidily on this signal (logging out, shutting the Mac down) and then sends it again, which would end
+    # this process before jobs.stop() has saved the transcript in progress.
+    signal.signal(signal.SIGTERM, lambda *_: None)
     try:
         server.run()
     finally:

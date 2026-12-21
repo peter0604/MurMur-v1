@@ -44,7 +44,7 @@ def load(path, restore=False, on_progress=None, check=None):
                 raise AudioError("There is no sound in this file.")
             stream = box.streams.audio[0]
             total = float(stream.duration * stream.time_base) if stream.duration else (box.duration or 0) / av.time_base
-            to16k = AudioResampler(format="s16", layout="mono", rate=SR)
+            to16k, kind = AudioResampler(format="s16", layout="mono", rate=SR), None
             graph = _restore_graph() if restore else None
 
             def take(frame):
@@ -73,6 +73,9 @@ def load(path, restore=False, on_progress=None, check=None):
                     bad += 1  # a damaged spot: skip it, keep the rest of the lecture
                     continue
                 for frame in frames:
+                    if kind not in (None, kind := (frame.format.name, frame.layout.name, frame.sample_rate)):  # recordings joined into one file
+                        take(None)
+                        to16k = AudioResampler(format="s16", layout="mono", rate=SR)
                     frame.pts = None
                     take(frame)
                 n += 1

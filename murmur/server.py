@@ -110,10 +110,10 @@ def create_app(library, jobs, quit=None):
                     await run_in_threadpool(out.write, block)
             if not got or (size and got != size):
                 raise HTTPException(400, "The file is empty or did not arrive whole.")
+            f = library.add(id, Path(original).stem, fileName=original, folder=q.get("folder", ""), settings=settings, audio=target.name, audioSize=got)
         except (HTTPException, ClientDisconnect, OSError):
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        f = library.add(id, Path(original).stem, fileName=original, folder=q.get("folder", ""), settings=settings, audio=target.name, audioSize=got)
         jobs.add(id)
         return JSONResponse(library.public(f), 201)
 
@@ -126,7 +126,7 @@ def create_app(library, jobs, quit=None):
             if "folder" in body:
                 library.move(id, body["folder"])
             if "texts" in body:
-                library.edit(id, body["texts"])
+                library.edit(id, body["texts"], body.get("before"))
             return library.public(library.get(id))
 
         return JSONResponse(await run_in_threadpool(apply))

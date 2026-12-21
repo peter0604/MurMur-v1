@@ -67,6 +67,16 @@ def test_a_damaged_spot_does_not_lose_the_rest(tmp_path):
     assert len(load(tmp_path / "bad.mp3")) / SR > 9
 
 
+def test_two_recordings_joined_into_one_file(tmp_path):
+    """Mono at one rate, then stereo at another."""
+    make(tmp_path / "a.mp3", tone(3), rate=44100)
+    make(tmp_path / "b.mp3", tone(3, hz=1000, rate=48000), rate=48000, channels=2)
+    (tmp_path / "ab.mp3").write_bytes((tmp_path / "a.mp3").read_bytes() + (tmp_path / "b.mp3").read_bytes())
+    sound = load(tmp_path / "ab.mp3")
+    assert 5.8 < len(sound) / SR < 6.3
+    assert strength(sound[: 3 * SR], 440) > 0.2 and strength(sound[3 * SR :], 1000) > 0.2
+
+
 @pytest.mark.parametrize("content", [b"", b"not a recording at all" * 100])
 def test_not_a_recording(tmp_path, content):
     (tmp_path / "x.mp3").write_bytes(content)

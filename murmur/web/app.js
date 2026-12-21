@@ -28,7 +28,7 @@ async function act(path, method, body) {
 const mem = { files: new Map(), folders: new Map() };
 const files = () => [...mem.files.values()]; // newest first
 const folders = () => [...mem.folders.values()];
-const RUNNING = ['stage', 'frac', 'textRev', 'resumeAt', 'resumeFrac'];
+const RUNNING = ['stage', 'frac', 'textRev', 'resumeFrac'];
 const settled = (f) => JSON.stringify(f, (k, v) => RUNNING.includes(k) ? undefined : v); // everything but the progress
 let quitting = false, first = true;
 function away(on) { $('#away').classList.toggle('hidden', !on); }
@@ -183,12 +183,12 @@ addEventListener('keydown', (e) => { if (view.id && e.code === 'Space' && !editi
 // edit transcript
 function setEditing(on) {
   editing = on; $('#paper').classList.toggle('editing', on); $('#editBtn').textContent = on ? 'Save edits' : 'Edit transcript';
-  $$('#tvBody .seg').forEach(s => { s.contentEditable = on ? 'true' : 'false'; });
+  $$('#tvBody .seg').forEach(s => { try { s.contentEditable = on ? 'plaintext-only' : 'false'; } catch { s.contentEditable = 'true'; } }); // (older Firefox)
 }
-const typed = () => $$('#tvBody .seg').map(s => s.textContent.trim());
+const typed = () => $$('#tvBody .seg').map(s => s.innerText.replace(/\s+/g, ' ').trim()); // innerText: a line break is a space, not nothing
 async function saveEdits(id, texts, before) { // on trouble your text is shown, never lost
   if (texts.every((t, i) => t === before[i])) return true;
-  try { await api('files/' + id, 'PATCH', { texts }); toast('Transcript saved'); return true; }
+  try { await api('files/' + id, 'PATCH', { texts, before }); toast('Transcript saved'); return true; }
   catch (e) { showText('Your edits were not saved', e.message + ' Here is your text, so nothing is lost.', texts.filter(Boolean).join('\n')); return false; }
 }
 async function toggleEdit() {

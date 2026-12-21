@@ -23,7 +23,7 @@ class FakeEngine:
         if self.error:
             raise self.error
         lines = list(resume["segments"]) if resume else []
-        for i in range(len(lines), self.steps):
+        for i in range(int(resume["at"]) // 10 if resume else 0, self.steps):
             self.reached.release()
             while not self.go.acquire(timeout=0.02):
                 check()
