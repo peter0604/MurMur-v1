@@ -5,3 +5,4 @@ test/pb_*/
 bench/refs/
 bench/refs_turboscribe/
 bench/out/
+upload/
