@@ -1,0 +1,9 @@
+test/.profile/
+test/p_*/
+test/pa_*/
+test/pb_*/
+bench/refs/
+bench/refs_turboscribe/
+bench/out/
+upload/
+bench/__pycache__/
