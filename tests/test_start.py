@@ -65,36 +65,99 @@ def test_a_new_one_waits_until_the_old_one_has_saved(tmp_path, ports):
         assert p.wait(10) == 0
 
 
-class Old(http.server.BaseHTTPRequestHandler):
-    """An older Murmur that does not close."""
+@pytest.fixture
+def old(ports, monkeypatch, tmp_path):
+    """Starts stand-ins for a Murmur that is already open: old(port, versions it reports, does it close when asked)."""
+    servers = []
 
-    def do_GET(self):
-        body = json.dumps({"app": "murmur", "version": "1.0"}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+    def begin(port, *versions, closes=True):
+        versions = list(versions)
 
-    do_POST = do_GET
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                version = versions.pop(0) if len(versions) > 1 else versions[0]
+                body = json.dumps({"app": "murmur", "version": version}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
-    def log_message(self, *a):
-        pass
+            def do_POST(self):
+                self.do_GET()
+                if closes:
+                    threading.Thread(target=end, args=(server,)).start()
 
+            def log_message(self, *a):
+                pass
 
-def test_an_old_one_that_does_not_close_is_reported(tmp_path, ports, monkeypatch):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", ports[0]), Old)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Page)
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def end(server):
+        if server in servers:
+            servers.remove(server)
+            server.shutdown()
+            server.server_close()
+
+    real, begin.slept, begin.claimed = time.sleep, [], []
     monkeypatch.setenv("MURMUR_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(start.time, "sleep", lambda s: None)
-    monkeypatch.setattr(start, "create_app", lambda *a: pytest.fail("a second Murmur was started"))
+    monkeypatch.setattr(start.time, "sleep", lambda s: (begin.slept.append(s), real(0.01)))
+    monkeypatch.setattr(start, "claim", lambda folder: begin.claimed.append(folder))  # gives None: another one got it, so main() ends
     monkeypatch.setattr(sys, "argv", ["murmur", "--no-browser"])
-    try:
-        with pytest.raises(SystemExit, match="still open"):
-            start.main()
-    finally:
-        server.shutdown()
-        server.server_close()
+    yield begin
+    for server in list(servers):
+        end(server)
+
+
+def test_an_old_one_that_does_not_close_is_reported(ports, old):
+    old(ports[0], "1.0", closes=False)
+    with pytest.raises(SystemExit, match="still open"):
+        start.main()
+    assert not old.claimed
+
+
+def test_all_old_ones_are_closed(ports, old):
+    old(ports[0], "2.0.1-old")
+    old(ports[1], "2.0.1-old")
+    start.main()
+    assert old.claimed and not answering(ports) and max(old.slept) < 1
+
+
+def test_the_first_version_gets_time_to_save(ports, old):
+    """2.0.0 does not know claim(), and its page is gone before it has finished saving."""
+    old(ports[0], "2.0.0")
+    start.main()
+    assert old.claimed and max(old.slept) >= 20
+
+
+def test_a_new_one_that_opens_meanwhile_is_not_taken_for_the_old_one(ports, old):
+    old(ports[0], "1.0", start.__version__, closes=False)
+    start.main()
+    assert not old.claimed
+
+
+def test_another_program_on_the_port_does_not_matter(ports, old):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", ports[0]))
+        s.listen()
+
+        def answer():
+            while True:
+                try:
+                    c, _ = s.accept()
+                except OSError:
+                    return
+                c.recv(1000)
+                c.sendall(b"hello\r\n")
+                c.close()
+
+        threading.Thread(target=answer, daemon=True).start()
+        start.main()
+        assert old.claimed
+        s.shutdown(socket.SHUT_RDWR)
 
 
 def test_the_port_is_ours_from_the_moment_it_is_chosen(ports):

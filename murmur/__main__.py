@@ -1,6 +1,7 @@
 """Start Murmur: the server in the background of this process, the page in the browser. Run again: just opens the page."""
 import argparse
 import fcntl
+import http.client
 import json
 import logging
 import logging.handlers
@@ -31,7 +32,7 @@ def ask(port, path, post=False):
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=2) as r:
             return json.load(r)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # nothing there, or a program that is not a web page
         return None
 
 
@@ -110,17 +111,20 @@ def main():
     if args.check:
         return check()
 
-    port, version = running()
-    if port and version == __version__:
-        return None if args.no_browser else show(port)
-    if port:  # an older version is still open: let it save and close
+    old = None
+    for _ in range(60):
+        port, version = running()
+        if not port or version == __version__:
+            break
+        old = version  # an older one is still open: let it save and close
         ask(port, "/api/quit", post=True)
-        for _ in range(60):
-            if not running()[0]:
-                break
-            time.sleep(0.5)
-        else:
-            trouble("An older Murmur is still open and does not close. Restart your Mac and open Murmur again.")
+        time.sleep(0.5)
+    else:
+        trouble("An older Murmur is still open and does not close. Restart your Mac and open Murmur again.")
+    if port:
+        return None if args.no_browser else show(port)
+    if old == "2.0.0":  # the only version without claim(): it may still be saving after its page is gone, for 20 seconds at most
+        time.sleep(20)
 
     paths.support().mkdir(parents=True, exist_ok=True)
     if args.background:  # a process of its own, so the icon can be clicked again to open the page

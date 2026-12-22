@@ -24,7 +24,10 @@ quit_running() {
       curl -fs --noproxy '*' -m 2 -H 'X-Murmur: 1' "http://127.0.0.1:$port/api/hello" >/dev/null 2>&1 || break
       sleep 0.5
     done
-    sleep 1
+  done
+  for tries in $(seq 50); do # the page closes first; the program ends once everything is saved
+    pgrep -u "$(id -u)" -f 'python -m murmur' >/dev/null || break
+    sleep 0.5
   done
 }
 
