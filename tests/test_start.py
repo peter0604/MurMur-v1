@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -140,24 +141,16 @@ def test_a_new_one_that_opens_meanwhile_is_not_taken_for_the_old_one(ports, old)
 
 
 def test_another_program_on_the_port_does_not_matter(ports, old):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", ports[0]))
-        s.listen()
+    class NotAWebPage(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(1000)
+            self.request.sendall(b"hello\r\n")
 
-        def answer():
-            while True:
-                try:
-                    c, _ = s.accept()
-                except OSError:
-                    return
-                c.recv(1000)
-                c.sendall(b"hello\r\n")
-                c.close()
-
-        threading.Thread(target=answer, daemon=True).start()
+    with socketserver.TCPServer(("127.0.0.1", ports[0]), NotAWebPage) as other:
+        threading.Thread(target=other.serve_forever, daemon=True).start()
         start.main()
-        assert old.claimed
-        s.shutdown(socket.SHUT_RDWR)
+        other.shutdown()
+    assert old.claimed
 
 
 def test_the_port_is_ours_from_the_moment_it_is_chosen(ports):
