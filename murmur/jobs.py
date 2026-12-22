@@ -94,8 +94,7 @@ class Jobs:
                 f["settings"] = {**f["settings"], "vocab": terms}
             f.update(status="queued", stage="", note="", resumeFrac=0, speakerNames={}, autoNames={}, voices={})
             try:
-                self.library.save(f)
-                self.library.save_lines(f, [])
+                self.library.start_over(f)
             except OSError:  # not saved: everything stays as it was
                 f.clear()
                 f.update(old)

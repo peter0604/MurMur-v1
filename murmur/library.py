@@ -98,7 +98,8 @@ class Library:
 
     def progress(self, id):
         """The lines, and up to which second they reach if the recording is not finished (0: finished, or nothing yet)."""
-        self.get(id)
+        if self.get(id).get("over"):
+            return [], 0
         try:
             saved = json.loads((self.data / id / "lines.json").read_text("utf-8"))
         except FileNotFoundError:
@@ -142,9 +143,18 @@ class Library:
             if f["id"] not in self.files:
                 return
             _write(self.data / f["id"] / "lines.json", {"at": at, "lines": lines} if at else lines)
+            f.pop("over", None)
             self._text.pop(f["id"], None)
             f["textRev"] = f.get("textRev", 0) + 1
             self.save(f, copy)
+
+    def start_over(self, f):
+        """The old lines no longer count, until new ones replace them. One single write: it happens completely or, on a full disk, not at all."""
+        with self.lock:
+            self.save({**f, "over": True})
+            f["over"] = True
+            self._text.pop(f["id"], None)
+            f["textRev"] = f.get("textRev", 0) + 1
 
     def new_id(self):
         return f"{int(time.time() * 1000):x}{secrets.token_hex(3)}"
