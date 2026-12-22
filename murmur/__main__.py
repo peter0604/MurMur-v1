@@ -1,5 +1,6 @@
 """Start Murmur: the server in the background of this process, the page in the browser. Run again: just opens the page."""
 import argparse
+import fcntl
 import json
 import logging
 import logging.handlers
@@ -43,16 +44,46 @@ def running():
 
 
 def free_port():
+    """An open socket on the first free port. It stays open, so no other program can take the port before the server starts."""
     for port in PORTS:
-        with socket.socket() as s:
-            if sys.platform != "win32":
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-    sys.exit("Murmur could not start: ports 47800-47805 are all in use.")
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            s.listen()
+            return s
+        except OSError:
+            s.close()
+    trouble(f"Other programs are using all of its ports ({PORTS[0]}-{PORTS[-1]}). Restart your Mac and open Murmur again.")
+
+
+def claim(folder, patience=60):
+    """The right to work on this folder. Two Murmurs would overwrite each other's files, so there is only ever one.
+
+    Waits while another one is closing. Returns None if another one is open (two quick clicks on the icon). The claim ends
+    with this process, however it ends.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    f = open(folder / ".in-use", "a")
+    end = time.monotonic() + patience
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if running()[0]:
+                return None
+            if time.monotonic() > end:
+                trouble("Another Murmur is still closing. Wait a minute and open Murmur again.")
+            time.sleep(0.3)
+
+
+def trouble(text):
+    """Say why Murmur does not open. The icon has no window for messages, so on a Mac it is a small alert."""
+    if sys.platform == "darwin":
+        script = 'on run a\ndisplay alert "Murmur could not open" message (item 1 of a)\nend run'
+        subprocess.Popen(["osascript", "-e", script, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    sys.exit("Murmur could not open. " + text)
 
 
 def show(port):
@@ -88,6 +119,8 @@ def main():
             if not running()[0]:
                 break
             time.sleep(0.5)
+        else:
+            trouble("An older Murmur is still open and does not close. Restart your Mac and open Murmur again.")
 
     paths.support().mkdir(parents=True, exist_ok=True)
     if args.background:  # a process of its own, so the icon can be clicked again to open the page
@@ -98,7 +131,12 @@ def main():
     logging.basicConfig(level=logging.INFO, handlers=[to_file], format="%(asctime)s %(levelname)s %(message)s")
     log = logging.getLogger("murmur")
 
-    port = free_port()
+    mine = claim(paths.library() / "Data")
+    if not mine:
+        port, _ = running()
+        return show(port) if port and not args.no_browser else None
+    door = free_port()
+    port = door.getsockname()[1]
     library = Library(paths.library())
     jobs = Jobs(library, Engine())
     server = None
@@ -107,7 +145,7 @@ def main():
         server.should_exit = True
 
     app = create_app(library, jobs, quit)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, access_log=False, timeout_graceful_shutdown=3))
+    server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=3))
 
     def watch():
         while not server.started:
@@ -129,7 +167,7 @@ def main():
     # this process before jobs.stop() has saved the transcript in progress.
     signal.signal(signal.SIGTERM, lambda *_: None)
     try:
-        server.run()
+        server.run(sockets=[door])
     finally:
         jobs.stop()
         log.info("closed")

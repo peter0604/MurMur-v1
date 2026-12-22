@@ -56,6 +56,11 @@ def test_box_accepts_commas_semicolons_and_lines():
     assert [t.latin or t.hebrew for t in parse("Marx, Weber; Hobbes\nכנסת, , x")] == ["Marx", "Weber", "Hobbes", "כנסת"]
 
 
+def test_an_explanation_after_a_term_is_not_a_spelling():
+    line = "The North Atlantic Treaty Organization, NATO, was founded in 1949."
+    assert fix("NATO = North Atlantic Treaty Organization", line) == line
+
+
 def test_same_answers_as_the_browser_version(tmp_path):
     """The browser version's rules were tested on real lectures. The Python ones agree with them, except that they also
     leave everyday phrases and longer forms of a term alone (tested above)."""

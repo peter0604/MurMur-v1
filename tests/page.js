@@ -83,9 +83,21 @@ const check = (ok, name, detail = '') => { if (!ok) failed++; console.log(`${ok 
   const [snd, sndData] = await saved(() => page.click('[data-act=dlAudio]'));
   check(snd === 'Week 1 part 1.wav' && sndData.equals(fs.readFileSync(path.join(sounds, 'Week 1 part 1.wav'))), 'the recording comes back unchanged', snd);
 
+  // the change is saved but the look at the result fails: not "That did not work"
+  await page.click('[data-act=back]'); await page.route('**/api/state', r => r.abort());
+  await menu('Week 1 part 1', 'rename'); await page.fill('#inVal', 'Week 1 part 1!'); await page.press('#inVal', 'Enter'); await page.waitForSelector('#away:not(.hidden)');
+  await page.waitForTimeout(300); const wrong = await page.isVisible('#dInfo'); if (wrong) await page.click('#dInfo [data-close]');
+  await page.unroute('**/api/state'); await until(() => document.querySelector('#rows').textContent.includes('part 1!'));
+  check(!wrong, 'a saved change is not reported as failed'); await menu('Week 1 part 1!', 'rename'); await page.fill('#inVal', 'Week 1 part 1'); await page.press('#inVal', 'Enter');
+  await until(() => !document.querySelector('#rows').textContent.includes('part 1!')); await page.click('text=Week 1 part 1'); await page.waitForSelector('#tvBody .seg');
+
   // search, merge, a nasty name, delete
   await page.click('[data-act=back]'); await page.click('.mhead [data-act=search]'); await page.fill('#search', 'precious WORDS'); await until(() => document.querySelectorAll('#rows tr').length === 1);
-  check((await rows())[0] === 'Week 1 part 1', 'search looks inside transcripts'); await page.click('.mhead [data-act=search]'); await until(() => document.querySelectorAll('#rows tr').length === 2);
+  check((await rows())[0] === 'Week 1 part 1', 'search looks inside transcripts');
+  await page.route('**/api/search*', r => r.fulfill({ status: 500, json: { error: 'Broken.' } })); await page.fill('#search', 'part 2'); await page.waitForTimeout(600);
+  check((await rows()).length === 0 && (await text('#emptyText')).includes('Search did not work'), 'a failed search says so and does not show older results', (await rows()).join());
+  await page.unroute('**/api/search*'); await until(() => document.querySelector('#rows .name')?.textContent.trim() === 'Week 1 part 2').then(() => check(true, 'and works again by itself'), () => check(false, 'and works again by itself'));
+  await page.click('.mhead [data-act=search]'); await until(() => document.querySelectorAll('#rows tr').length === 2);
   await page.click('#selAll'); await page.click('#mergeBtn'); check(await page.inputValue('#mergeName') === 'Week 1 (full)', 'merge suggests a name', await page.inputValue('#mergeName'));
   await page.click('[data-act=doMerge]'); await until(() => document.querySelector('#tvTitle').textContent === 'Week 1 (full)' && document.querySelectorAll('#tvBody .seg').length === 12);
   check(await page.$eval('.seg[data-i="6"]', e => e.dataset.s) === '12' && !(await page.isVisible('#player')), 'merged times go on from one part to the next');

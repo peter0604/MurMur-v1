@@ -38,4 +38,8 @@ bash < install.sh >/dev/null || fail "update while Murmur is open"
 wait_open "Murmur opens after an update"
 [ "$(field "$ID" status)" = done ] && [ -s "$TEXT" ] && ok "an update keeps the files"
 ask -X POST "$API/quit" >/dev/null; wait_closed "quit"; ok "quit closes it"
+for _ in 1 2 3; do /Applications/Murmur.app/Contents/MacOS/Murmur & done; wait
+wait_open "Murmur opens after three quick clicks"; sleep 5
+[ "$(pgrep -f 'python -m murmur' | wc -l)" -eq 1 ] && ok "three quick clicks open one Murmur" || fail "three quick clicks"
+ask -X POST "$API/quit" >/dev/null; wait_closed "quit"
 ls -R "$HOME/Murmur"; du -sh "$HOME/Library/Application Support/Murmur"

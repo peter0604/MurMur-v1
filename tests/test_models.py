@@ -14,7 +14,7 @@ DATA = np.random.default_rng(0).integers(0, 256, 3_000_000, np.uint8).tobytes()
 @pytest.fixture
 def site(monkeypatch):
     class Site(http.server.BaseHTTPRequestHandler):
-        asked, trouble = [], []  # trouble: "cut", "damaged" or "error", one per request
+        asked, trouble = [], []  # trouble: "cut", "cut in pieces", "damaged" or "error", one per request
 
         def do_GET(self):
             start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
@@ -22,6 +22,11 @@ def site(monkeypatch):
             trouble = self.trouble.pop(0) if self.trouble else ""
             if trouble == "error":
                 return self.send_error(503)
+            if trouble == "cut in pieces":  # sent without saying how long it is, then the connection drops
+                self.send_response(206 if start else 200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                return self.wfile.write(b"200000\r\n" + DATA[start : start + 1_000_000])
             body = b"?" * (len(DATA) - start) if trouble == "damaged" else DATA[start:]
             self.send_response(206 if start else 200)
             self.send_header("Content-Length", str(len(body)))
@@ -56,6 +61,12 @@ def test_goes_on_after_the_connection_drops(site, tmp_path):
     site.trouble[:] = ["cut", "error"]
     models.download(tmp_path)
     assert arrived(tmp_path) and site.asked == [0, 1_500_000, 1_500_000]
+
+
+def test_goes_on_after_a_drop_in_a_download_of_unknown_length(site, tmp_path):
+    site.trouble[:] = ["cut in pieces"] * 2
+    models.download(tmp_path)
+    assert arrived(tmp_path)
 
 
 def test_a_damaged_file_is_fetched_again(site, tmp_path):

@@ -1,7 +1,8 @@
 """Course terms: after transcribing, a word or phrase that sounds like one of the terms gets the term's spelling.
 
 A term can be Latin ("Morgenthau"), a pair ("Knesset = כנסת": spelled Knesset, with the Hebrew added after its first
-mention), or Hebrew alone ("הסתדרות": matched by its consonants, Hebrew added after the first mention).
+mention), or Hebrew alone ("הסתדרות": matched by its consonants, Hebrew added after the first mention). Anything more in
+an entry is your own note and changes nothing ("NATO = North Atlantic Treaty Organization": the full name stays as it was said).
 """
 import re
 import unicodedata

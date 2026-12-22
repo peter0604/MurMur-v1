@@ -22,8 +22,10 @@ async function api(path, method = 'GET', body) {
 }
 // do something, look at the result at once, and say so when it did not work
 async function act(path, method, body) {
-  try { const r = await api(path, method, body); await refresh(); return r; }
-  catch (e) { info('That did not work', `<p>${esc(e.message)}</p>`); await refresh().catch(() => {}); return null; }
+  let result = null;
+  try { result = await api(path, method, body); } catch (e) { info('That did not work', `<p>${esc(e.message)}</p>`); }
+  await refresh().catch(() => {}); // the list catches up later if this fails; what was done stays done
+  return result;
 }
 const mem = { files: new Map(), folders: new Map() };
 const files = () => [...mem.files.values()]; // newest first
@@ -43,6 +45,7 @@ async function load() {
   const old = mem.files, before = [...old.values()].map(settled).join() + JSON.stringify(folders());
   mem.files = new Map(s.files.map(f => [f.id, f])); mem.folders = new Map(s.folders.map(x => [x.id, x]));
   const changed = first || before !== files().map(settled).join() + JSON.stringify(folders());
+  if (searchTrouble) search();
   if (first) { first = false; route(); }
   else if (changed) render(); else for (const f of files()) if (f.status === 'working') tick(f);
   const f = view.id && mem.files.get(view.id), was = view.id && old.get(view.id);
@@ -71,7 +74,7 @@ function showText(title, note, text) { $('#copyTitle').firstChild.textContent = 
 async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Copied to clipboard'); } catch { showText('Copy this text', 'The browser did not allow copying by itself. Press Copy here.', text); } }
 
 // ---------- list view ----------
-const view = { folder: '', id: null }; let selected = new Set(), found = null;
+const view = { folder: '', id: null }; let selected = new Set(), found = null, searchTrouble = '';
 const CHECK = '<svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>';
 const PAUSE_ICON = '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>', PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const pct = (x) => Math.round((x || 0) * 100);
@@ -92,7 +95,7 @@ function render() {
     <td><div class="st" data-st="${f.id}">${statusHTML(f)}</div></td>
     <td><button class="icon" data-menu="${f.id}" aria-label="File actions">⋯</button></td></tr>`).join('');
   $('#empty').classList.toggle('hidden', list.length > 0);
-  $('#emptyText').innerHTML = found ? 'Nothing found.' : 'No files yet. Press <b>Transcribe files</b> to add an audio or video file, or drop one here.';
+  $('#emptyText').innerHTML = searchTrouble ? esc(searchTrouble) : found ? 'Nothing found.' : 'No files yet. Press <b>Transcribe files</b> to add an audio or video file, or drop one here.';
   $('#folderList').innerHTML = folders().map(x => `<button class="navitem ${view.folder === x.id ? 'on' : ''}" data-folder="${x.id}">▸ ${esc(x.name)}</button>`).join('');
   $$('.navitem[data-folder=""]').forEach(b => b.classList.toggle('on', !view.folder));
   selected = new Set([...selected].filter(id => mem.files.has(id)));
@@ -103,8 +106,11 @@ function tick(f) { const cell = $(`[data-st="${f.id}"]`); if (cell) cell.innerHT
 let searchTimer = 0;
 $('#search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 200); };
 async function search() {
-  const q = $('#search').value.trim();
-  try { const ids = q ? (await api('search?q=' + encodeURIComponent(q))).ids : null; if (q !== $('#search').value.trim()) return; found = ids && new Set(ids); render(); } catch {}
+  const q = $('#search').value.trim(); let ids = null, trouble = '';
+  try { if (q) ids = (await api('search?q=' + encodeURIComponent(q))).ids; }
+  catch (e) { ids = []; trouble = 'Search did not work. ' + e.message; } // load() tries again
+  if (q !== $('#search').value.trim()) return; // you typed on meanwhile
+  found = ids && new Set(ids); searchTrouble = trouble; render();
 }
 
 // ---------- transcript view ----------
