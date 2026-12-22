@@ -21,7 +21,7 @@ DEFAULTS = {
     "fileName": "", "duration": 0, "status": "queued", "stage": "", "folder": "", "settings": {}, "note": "", "speakerNames": {}, "autoNames": {},
     "voices": {}, "mergedFrom": None, "resumeFrac": 0, "audio": None, "audioSize": 0, "copy": None,
 }  # fmt: skip
-PRIVATE = {"voices", "copy", "audio"}  # not sent to the page
+PRIVATE = {"voices", "copy", "audio", "old"}  # not sent to the page
 
 
 class NotFound(KeyError):
@@ -96,12 +96,14 @@ class Library:
     def lines(self, id):
         return self.progress(id)[0]
 
+    def _lines_file(self, f):
+        """Transcribing again (f["old"]: what it had before) writes to a file of its own, so the old lines stay until the new ones are finished."""
+        return self.data / f["id"] / ("again.json" if "old" in f and f["status"] != "done" else "lines.json")
+
     def progress(self, id):
         """The lines, and up to which second they reach if the recording is not finished (0: finished, or nothing yet)."""
-        if self.get(id).get("over"):
-            return [], 0
         try:
-            saved = json.loads((self.data / id / "lines.json").read_text("utf-8"))
+            saved = json.loads(self._lines_file(self.get(id)).read_text("utf-8"))
         except FileNotFoundError:
             return [], 0
         return (saved["lines"], saved["at"]) if isinstance(saved, dict) else (saved, 0)
@@ -142,19 +144,33 @@ class Library:
         with self.lock:
             if f["id"] not in self.files:
                 return
-            _write(self.data / f["id"] / "lines.json", {"at": at, "lines": lines} if at else lines)
-            f.pop("over", None)
-            self._text.pop(f["id"], None)
-            f["textRev"] = f.get("textRev", 0) + 1
+            _write(self._lines_file(f), {"at": at, "lines": lines} if at else lines)
+            if f["status"] == "done":
+                f.pop("old", None)
+            self._lines_changed(f)
             self.save(f, copy)
 
-    def start_over(self, f):
-        """The old lines no longer count, until new ones replace them. One single write: it happens completely or, on a full disk, not at all."""
+    def start_over(self, f, **new):
+        """Transcribe again. One single write: it happens completely or, on a full disk, not at all."""
         with self.lock:
-            self.save({**f, "over": True})
-            f["over"] = True
-            self._text.pop(f["id"], None)
-            f["textRev"] = f.get("textRev", 0) + 1
+            (self.data / f["id"] / "again.json").unlink(missing_ok=True)  # from an earlier time
+            f.update(new, old={k: f[k] for k in new})
+            self._lines_changed(f)
+            try:
+                self.save(f)
+            except OSError:
+                self.put_back(f)
+                raise
+
+    def put_back(self, f):
+        """It did not work: the old transcript counts again."""
+        with self.lock:
+            f.update(f.pop("old"))
+            self._lines_changed(f)
+
+    def _lines_changed(self, f):
+        self._text.pop(f["id"], None)
+        f["textRev"] = f.get("textRev", 0) + 1
 
     def new_id(self):
         return f"{int(time.time() * 1000):x}{secrets.token_hex(3)}"
@@ -310,7 +326,7 @@ class Library:
             name = place / f"{base} ({n}).txt"
         if not self.lines(f["id"]):
             return self._remove_copy(f)
-        if str(name) != f["copy"]:
-            self._remove_copy(f)
         _write(self.copies / name, self.as_text(f))
+        if str(name) != f["copy"]:  # only now: on a full disk the old copy stays
+            self._remove_copy(f)
         f["copy"] = str(name)
