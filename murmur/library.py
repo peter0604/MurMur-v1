@@ -98,7 +98,8 @@ class Library:
 
     def progress(self, id):
         """The lines, and up to which second they reach if the recording is not finished (0: finished, or nothing yet)."""
-        self.get(id)
+        if self.get(id).get("over"):
+            return [], 0
         try:
             saved = json.loads((self.data / id / "lines.json").read_text("utf-8"))
         except FileNotFoundError:
@@ -115,12 +116,18 @@ class Library:
         with self.lock:
             for id in self.files:
                 if id not in self._text:
-                    self._text[id] = " ".join(x["text"] for x in self.lines(id)).lower()
+                    try:
+                        self._text[id] = " ".join(x["text"] for x in self.lines(id)).lower()
+                    except (ValueError, KeyError, TypeError, OSError):  # this one is damaged; the others can still be found
+                        log.exception("cannot search in %s", id)
+                        self._text[id] = ""
             return [f["id"] for f in self.files.values() if q in f["name"].lower() or q in self._text[f["id"]]]
 
     # ---------- writing ----------
     def save(self, f, copy=False):
         with self.lock:
+            if f["id"] not in self.files:
+                return  # deleted meanwhile: writing would bring it back
             if copy and f["status"] in ("done", "error"):
                 self._write_copy(f)
             _write(self.data / f["id"] / "info.json", {k: v for k, v in f.items() if k not in ("rev", "textRev", "frac", "held")})
@@ -134,11 +141,20 @@ class Library:
         """`at` is part of the same file as the lines, so after a crash the two always belong together."""
         with self.lock:
             if f["id"] not in self.files:
-                return  # deleted meanwhile
+                return
             _write(self.data / f["id"] / "lines.json", {"at": at, "lines": lines} if at else lines)
+            f.pop("over", None)
             self._text.pop(f["id"], None)
             f["textRev"] = f.get("textRev", 0) + 1
             self.save(f, copy)
+
+    def start_over(self, f):
+        """The old lines no longer count, until new ones replace them. One single write: it happens completely or, on a full disk, not at all."""
+        with self.lock:
+            self.save({**f, "over": True})
+            f["over"] = True
+            self._text.pop(f["id"], None)
+            f["textRev"] = f.get("textRev", 0) + 1
 
     def new_id(self):
         return f"{int(time.time() * 1000):x}{secrets.token_hex(3)}"
@@ -166,15 +182,17 @@ class Library:
             shutil.rmtree(self.data / id, ignore_errors=True)
 
     def rename(self, id, name):
-        f = self.get(id)
-        f["name"] = name.strip() or f["name"]
-        self.save(f, copy=True)
+        with self.lock:
+            f = self.get(id)
+            f["name"] = name.strip() or f["name"]
+            self.save(f, copy=True)
 
     def move(self, id, folder):
-        f = self.get(id)
-        f["folder"] = folder if folder in self.folders else ""
-        voicebook.recognise(f, self.folders.get(f["folder"]))
-        self.save(f, copy=True)
+        with self.lock:
+            f = self.get(id)
+            f["folder"] = folder if folder in self.folders else ""
+            voicebook.recognise(f, self.folders.get(f["folder"]))
+            self.save(f, copy=True)
 
     def edit(self, id, texts, before):
         """Your corrections: one text per line, in order. A line you emptied goes away. `before`: the texts you started from."""

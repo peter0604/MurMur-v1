@@ -33,6 +33,7 @@ A 91-minute recording took under 6 minutes on 4 cloud cores, with at most 1.9 GB
 - Listens on 127.0.0.1 only; other websites open in the browser are refused (`OnlyThisPage`).
 - Files: `~/Murmur/Data/<id>/` (recording, lines, details) and `~/Murmur/Transcripts/<course>/<name>.txt` (readable copy).
   Not in Documents: that asks for permission and may sync to iCloud. Every write is all-or-nothing.
+- One Murmur at a time per library (`claim` in `__main__.py`): two would overwrite each other's files.
 - One recording at a time; pause, resume, and going on after a restart from the last saved minute.
 - Versions of every library (`uv.lock`) and model (checksum in `engine/models.py`) are fixed.
 - macOS 14 or newer on Apple chips, 13 or newer on Intel (the libraries' own limits).

@@ -12,6 +12,7 @@ REF="${MURMUR_REF:-main}"
 HOME_DIR="$HOME/Library/Application Support/Murmur"
 
 say_step() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+fetch() { curl -fsSL --connect-timeout 15 --retry 5 --retry-all-errors -o "$2" "$1" 2>/dev/null; } # a short gap in the Wi-Fi is not the end
 stop() { printf '\n\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
 
 quit_running() {
@@ -23,7 +24,10 @@ quit_running() {
       curl -fs --noproxy '*' -m 2 -H 'X-Murmur: 1' "http://127.0.0.1:$port/api/hello" >/dev/null 2>&1 || break
       sleep 0.5
     done
-    sleep 1
+  done
+  for tries in $(seq 50); do # the page closes first; the program ends once everything is saved
+    pgrep -u "$(id -u)" -f 'python -m murmur' >/dev/null || break
+    sleep 0.5
   done
 }
 
@@ -41,13 +45,16 @@ main() {
   say_step "1 of 4  Getting Murmur"
   rm -rf "$HOME_DIR/code.new"
   mkdir "$HOME_DIR/code.new"
-  curl -fsSL "https://github.com/$REPO/archive/$REF.tar.gz" | tar xzf - --strip-components 1 -C "$HOME_DIR/code.new" ||
+  fetch "https://github.com/$REPO/archive/$REF.tar.gz" "$HOME_DIR/code.new/all.tar.gz" ||
     stop "Could not download Murmur. Check your internet and run this again."
+  tar xzf "$HOME_DIR/code.new/all.tar.gz" --strip-components 1 -C "$HOME_DIR/code.new"
+  rm "$HOME_DIR/code.new/all.tar.gz"
   [ -f "$HOME_DIR/code.new/uv.lock" ] || stop "The download is not complete. Run this again."
 
   say_step "2 of 4  Getting Python and its parts (1-2 minutes)"
   if ! [ -x "$HOME_DIR/bin/uv" ]; then
-    curl -LsSf https://astral.sh/uv/0.11.32/install.sh | env UV_INSTALL_DIR="$HOME_DIR/bin" UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 ||
+    { fetch https://astral.sh/uv/0.11.32/install.sh "$HOME_DIR/code.new/uv.sh" &&
+      env UV_INSTALL_DIR="$HOME_DIR/bin" UV_NO_MODIFY_PATH=1 sh "$HOME_DIR/code.new/uv.sh" </dev/null >/dev/null 2>&1; } ||
       stop "Could not download the Python installer. Check your internet and run this again."
   fi
   quit_running

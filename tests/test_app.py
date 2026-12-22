@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -84,6 +85,65 @@ def test_pause_holds_the_queue_and_resume_goes_on(web, engine):
     assert len(engine.calls) == 2  # it carried on, it did not start again
 
 
+def test_pausing_a_recording_that_has_just_finished_is_refused(web, engine):
+    """The page can be a second behind. It must not say "nothing else transcribes" while the next one runs."""
+    a, b = send(web, "a.mp3"), send(web, "b.mp3")
+    finished(web, engine, a)
+    r = web.post(f"/api/files/{a}/pause")
+    assert r.status_code == 409 and "already finished" in r.json()["error"]
+    finished(web, engine, b)
+
+
+def test_a_pause_at_the_very_last_moment_is_kept_or_refused(library):
+    """Never accepted and then forgotten."""
+    engine, answers = FakeEngine(), []
+    jobs = Jobs(library, engine)
+    real, work = jobs.change, engine.transcribe
+
+    class Gap:
+        """Presses Pause as soon as the lock is free after the engine has finished."""
+
+        armed = False
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def __enter__(self):
+            return real.__enter__()
+
+        def __exit__(self, *e):
+            real.__exit__(*e)
+            if self.armed and threading.current_thread() is jobs.thread:
+                self.armed = False
+                t = threading.Thread(target=press)
+                t.start()
+                t.join(0.3)
+
+    def press():
+        try:
+            jobs.pause("a")
+            answers.append("paused")
+        except ValueError:
+            answers.append("refused")
+
+    def transcribe(*args, **kw):
+        result = work(*args, **kw)
+        jobs.change.armed = True
+        return result
+
+    jobs.change, engine.transcribe = Gap(), transcribe
+    f = library.add("a", "a", audio="audio.mp3")
+    (library.data / "a" / "audio.mp3").write_bytes(b"x")
+    jobs.add("a")
+    for _ in range(3):
+        engine.go.release()
+    jobs.start()
+    until(lambda: answers and f["status"] in ("done", "paused"))
+    time.sleep(0.05)
+    assert (answers, f["status"]) in ((["paused"], "paused"), (["refused"], "done"))
+    jobs.stop()
+
+
 def test_deleting_a_recording_while_it_is_transcribed(web, engine, library):
     a, b = send(web, "a.mp3"), send(web, "b.mp3")
     engine.go.release()
@@ -112,10 +172,10 @@ def test_closing_and_opening_again_goes_on_where_it_stopped(web, engine, jobs, l
     assert [x["text"] for x in again.lines(id)] == ["Line 1.", "Line 2.", "Line 3."]
 
 
-@pytest.mark.parametrize("change", ["rename", "move", "name a speaker", "nothing"])
+@pytest.mark.parametrize("change", ["rename", "move", "name a speaker", "transcribe again", "nothing"])
 def test_a_crash_never_leaves_a_hole_or_doubled_text(web, engine, library, monkeypatch, change):
     """The power goes at any moment: what is on disk then must go on to the same transcript."""
-    monkeypatch.setattr("murmur.jobs.SAVE_EVERY", 0 if change == "nothing" else 1000)
+    monkeypatch.setattr("murmur.jobs.SAVE_EVERY", 0 if change in ("nothing", "transcribe again") else 1000)
     folder = web.post("/api/folders", json={"name": "IR"}).json()["id"]
     snapshots, write = [], _write
 
@@ -124,7 +184,13 @@ def test_a_crash_never_leaves_a_hole_or_doubled_text(web, engine, library, monke
         snapshots.append({p.relative_to(library.root): p.read_bytes() for p in library.root.rglob("*") if p.is_file()})
 
     id = send(web, settings={"speakers": "auto"})
+    if change == "transcribe again":
+        finished(web, engine, id)
+        assert web.patch(f"/api/files/{id}", json={"texts": ["Old 1.", "Old 2.", "Old 3."], "before": LINES}).status_code == 200
     monkeypatch.setattr("murmur.library._write", snapshot)
+    if change == "transcribe again":
+        assert web.post(f"/api/files/{id}/again").status_code == 200
+        assert web.get("/api/search", params={"q": "old 1"}).json()["ids"] == []
     for n in (1, 2):
         engine.go.release()
         until(lambda n=n: len(web.get(f"/api/files/{id}").json()["segments"]) == n)
@@ -178,6 +244,24 @@ def test_edit_rename_move_and_search(web, engine, library):
     assert web.patch(f"/api/files/{id}", json={"texts": ["one"], "before": LINES}).status_code == 409  # stale page
     web.delete(f"/api/files/{id}")
     assert list(library.copies.rglob("*")) == []
+
+
+def test_a_deleted_recording_never_comes_back(web, engine, library):
+    id = send(web, "a.mp3")
+    finished(web, engine, id)
+    f = library.files[id]
+    web.delete(f"/api/files/{id}")
+    library.save(f, copy=True)  # something that was still busy with it
+    assert not (library.data / id).exists() and not list(library.copies.rglob("*.txt"))
+    assert web.patch(f"/api/files/{id}", json={"name": "b"}).status_code == 404
+
+
+def test_one_damaged_transcript_does_not_break_the_search(web, engine, library):
+    a, b = send(web, "a.mp3"), send(web, "b.mp3")
+    finished(web, engine, a)
+    finished(web, engine, b)
+    (library.data / a / "lines.json").write_text("[{half")
+    assert Library(library.root).search("line 2") == [b]
 
 
 def test_same_name_twice_and_a_file_of_your_own_are_never_overwritten(web, engine, library):
@@ -340,6 +424,36 @@ def test_after_a_full_disk_everything_can_be_tried_again(web, engine, library, j
     web.post(f"/api/files/{a}/resume")
     monkeypatch.setattr("murmur.library.os.fsync", real)
     finished(web, engine, a, 2)
+
+
+@pytest.mark.parametrize("write", [1, 2, 3])
+def test_a_retry_that_is_not_saved_keeps_the_old_transcript(web, engine, library, monkeypatch, write):
+    """The disk may fill up at any of the writes, and what counts is what the next start of Murmur finds."""
+    a = send(web, "a.mp3", settings={"speakers": "auto"})
+    finished(web, engine, a)
+    assert web.post(f"/api/files/{a}/speakers/1", json={"name": "Dr. Levi"}).status_code == 200
+    b = send(web, "b.mp3")
+    until(lambda: len(engine.calls) == 2)  # the queue is busy with b, so only the retry writes
+    real, count = os.fsync, []
+
+    def full(*args):
+        count.append(1)
+        if len(count) == write:
+            raise OSError(28, "No space left on device")
+        real(*args)
+
+    monkeypatch.setattr("murmur.library.os.fsync", full)
+    before = json.loads((library.data / a / "info.json").read_text())
+    r = web.post(f"/api/files/{a}/again")
+    monkeypatch.setattr("murmur.library.os.fsync", real)
+    disk = Library(library.root)
+    if r.status_code == 507:
+        assert disk.files[a] == before and before["speakerNames"] == {"1": "Dr. Levi"}
+        assert [x["text"] for x in disk.lines(a)] == LINES == [x["text"] for x in web.get(f"/api/files/{a}").json()["segments"]]
+    else:
+        assert r.status_code == 200 and write > 1
+        assert disk.files[a]["status"] == "queued" and disk.lines(a) == [] == web.get(f"/api/files/{a}").json()["segments"]
+    finished(web, engine, b)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix signals")

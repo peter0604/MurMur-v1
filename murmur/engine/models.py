@@ -3,11 +3,11 @@
 Run `python -m murmur.engine.models` to fetch them all (the installer does).
 """
 import hashlib
+import http.client
 import os
 import ssl
 import sys
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -89,7 +89,7 @@ def download(root=None, on_progress=None, check=None):
                         break
                 part.unlink()  # damaged on the way: start this file over
                 error = "the file arrived damaged"
-            except (urllib.error.URLError, OSError) as e:
+            except (OSError, http.client.HTTPException) as e:  # no connection, dropped half way, nonsense from a hotel or campus Wi-Fi
                 error = getattr(e, "reason", None) or e
                 if getattr(e, "errno", None) == 28:
                     raise DownloadError("There is not enough free space on this Mac for the speech model (about 700 MB).") from e

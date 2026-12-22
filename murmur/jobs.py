@@ -67,6 +67,8 @@ class Jobs:
             if f["status"] in ("working", "queued"):
                 self.library.touch(f, status="paused", stage="", held=self.current != id)
                 self.library.save(f)
+            elif f["status"] != "paused":  # the page was a moment behind
+                raise ValueError("This recording is already finished, so there is nothing to pause.")
 
     def resume(self, id):
         with self.change:
@@ -92,8 +94,7 @@ class Jobs:
                 f["settings"] = {**f["settings"], "vocab": terms}
             f.update(status="queued", stage="", note="", resumeFrac=0, speakerNames={}, autoNames={}, voices={})
             try:
-                self.library.save(f)
-                self.library.save_lines(f, [])
+                self.library.start_over(f)
             except OSError:  # not saved: everything stays as it was
                 f.clear()
                 f.update(old)
@@ -208,8 +209,8 @@ class Jobs:
         result = self.engine.transcribe(
             path, restore=bool(s.get("restore")), speakers=speakers, terms=s.get("vocab", ""), resume=resume, progress=show, partial=partial, check=check
         )
-        check()
         with self.change:
+            check()  # inside the lock, so a pause or delete comes either before this or after the recording is done
             f.update(
                 status="done", stage="", resumeFrac=0, duration=result["duration"], note=result["note"],
                 voices={str(k): voicebook.encode(v) for k, v in result["voices"].items()},
