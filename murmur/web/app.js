@@ -277,7 +277,7 @@ async function fileAction(a, id) {
   if (a === 'move') moveTo([id]);
   if (a === 'pause' && await act(`files/${id}/pause`, 'POST')) toast('Paused. Nothing else transcribes until you resume');
   if (a === 'resume') act(`files/${id}/resume`, 'POST');
-  if (a === 'again') { const run = () => act(`files/${id}/again`, 'POST'); f.status === 'error' ? run() : confirmThis('Transcribe again?', 'The new text replaces this one, with your edits and speaker names.', 'Transcribe again', run); }
+  if (a === 'again') confirmThis('Transcribe again?', 'The new text replaces this one. Your edits and speaker names will be lost.', 'Transcribe again', () => act(`files/${id}/again`, 'POST'));
   if (a === 'rename') ask('Rename file', f.name, name => act('files/' + id, 'PATCH', { name }));
   if (a === 'delete') deleteFiles([id]);
 }

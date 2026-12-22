@@ -88,17 +88,9 @@ class Jobs:
                 raise ValueError("The recording itself is not kept for this file.")
             if f["status"] not in ("done", "error"):
                 raise ValueError("This file is already being transcribed.")
-            old = dict(f)
-            terms = self.library.folders.get(f["folder"], {}).get("vocab")
-            if terms:  # the course's list may have grown since the first time
-                f["settings"] = {**f["settings"], "vocab": terms}
-            f.update(status="queued", stage="", note="", resumeFrac=0, speakerNames={}, autoNames={}, voices={})
-            try:
-                self.library.start_over(f)
-            except OSError:  # not saved: everything stays as it was
-                f.clear()
-                f.update(old)
-                raise
+            terms = self.library.folders.get(f["folder"], {}).get("vocab")  # the course's list may have grown since the first time
+            settings = {**f["settings"], "vocab": terms} if terms else f["settings"]
+            self.library.start_over(f, status="queued", stage="", note="", resumeFrac=0, speakerNames={}, autoNames={}, voices={}, settings=settings)
             self.queue.append(id)
             self.change.notify_all()
 
@@ -132,10 +124,10 @@ class Jobs:
             except (AudioError, DownloadError) as e:
                 self._fail(f, str(e))
             except MemoryError:
-                self._fail(f, "This Mac ran out of memory. Close some other apps and choose Retry.")
+                self._fail(f, "This Mac ran out of memory. Close some other apps and try again.")
             except OSError as e:
                 log.exception("transcribing %s", id)
-                self._fail(f, "The disk is full. Free some space and choose Retry." if e.errno == 28 else f"Something went wrong with the files ({e}).")
+                self._fail(f, "The disk is full. Free some space and try again." if e.errno == 28 else f"Something went wrong with the files ({e}).")
             except Exception as e:  # one bad recording must not stop the queue
                 log.exception("transcribing %s", id)
                 self._fail(f, f"Something went wrong ({type(e).__name__}: {e}).")
@@ -147,7 +139,14 @@ class Jobs:
     def _fail(self, f, message):
         with self.change:
             if f["id"] in self.library.files:
-                f.update(status="error", stage=message)
+                retry = "old" in f
+                if retry:
+                    self.live.pop(f["id"], None)
+                    self.library.put_back(f)
+                if retry and f["status"] == "done":
+                    f["note"] = f"Transcribing again did not work, so this is still the earlier transcript. {message}"
+                else:
+                    f.update(status="error", stage=message)
                 try:
                     self.library.save(f)
                 except OSError:

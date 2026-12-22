@@ -108,6 +108,11 @@ const check = (ok, name, detail = '') => { if (!ok) failed++; console.log(`${ok 
   await menu('<img', 'delete'); await shot('delete'); await page.click('#cfOk'); await until(() => document.querySelectorAll('#rows tr').length === 3);
   check(!fs.readdirSync(path.join(home, 'Transcripts', 'Intro to IR')).some(n => n.includes('img')), 'delete also removes the text copy');
 
+  // a failed file can have text with your corrections: Retry asks first
+  await add('broken.wav'); await page.waitForSelector('.dot.err'); await menu('broken', 'again'); await page.waitForTimeout(200);
+  const asked = await page.isVisible('#dConfirm') && (await text('#cfText')).includes('will be lost'); check(asked, 'retry asks before it replaces your corrections');
+  if (asked) await page.click('#dConfirm [data-close]'); await menu('broken', 'delete'); await page.click('#cfOk'); await until(() => document.querySelectorAll('#rows tr').length === 3);
+
   // closing
   await page.click('[data-act=quit]'); await page.click('#cfOk'); await page.waitForSelector('#away:not(.hidden)');
   check((await text('#away')).startsWith('Murmur is closed'), 'quit says so'); await shot('closed');

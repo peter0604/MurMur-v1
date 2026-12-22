@@ -396,6 +396,7 @@ def test_a_full_disk_never_damages_what_was_saved(web, engine, library, monkeypa
     r = web.patch(f"/api/files/{id}", json={"texts": ["a", "b", "c"], "before": LINES})
     assert r.status_code == 507 and "disk is full" in r.json()["error"]
     assert (library.data / id / "lines.json").read_text() == before
+    assert web.patch(f"/api/files/{id}", json={"name": "b"}).status_code == 507 and (library.copies / "a.txt").exists()
     assert not list(library.data.rglob("*.new"))
 
 
@@ -454,6 +455,66 @@ def test_a_retry_that_is_not_saved_keeps_the_old_transcript(web, engine, library
         assert r.status_code == 200 and write > 1
         assert disk.files[a]["status"] == "queued" and disk.lines(a) == [] == web.get(f"/api/files/{a}").json()["segments"]
     finished(web, engine, b)
+
+
+@pytest.mark.parametrize("when", ["at once", "at the first save", "at the last save"])
+def test_a_retry_that_fails_later_brings_the_old_transcript_back(web, engine, library, monkeypatch, when):
+    """The old text, your edits and the speaker names are only given up for a finished new transcript."""
+    id, edited, real = send(web, settings={"speakers": "auto"}), ["My edit.", *LINES[1:]], os.fsync
+    finished(web, engine, id)
+    assert web.post(f"/api/files/{id}/speakers/1", json={"name": "Dr. Levi"}).status_code == 200
+    assert web.patch(f"/api/files/{id}", json={"texts": edited, "before": LINES}).status_code == 200
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    engine.error = MemoryError() if when == "at once" else None
+    assert web.post(f"/api/files/{id}/again").status_code == 200
+    assert "old" not in status(web, id)  # not sent to the page every second
+    if when == "at the last save":
+        engine.go.release()
+        until(lambda: web.get(f"/api/files/{id}").json()["segments"])
+    if when != "at once":
+        monkeypatch.setattr("murmur.library.os.fsync", full)
+    for _ in LINES:
+        engine.go.release()
+    f = until(lambda: (f := web.get(f"/api/files/{id}").json())["note"] and f)
+    monkeypatch.setattr("murmur.library.os.fsync", real)
+    assert f["status"] == "done" and "did not work" in f["note"] and ("memory" if when == "at once" else "disk is full") in f["note"]
+    assert [x["text"] for x in f["segments"]] == edited and f["speakerNames"] == {"1": "Dr. Levi"}
+    assert web.get("/api/search", params={"q": "my edit"}).json()["ids"] == [id]
+    assert web.patch(f"/api/files/{id}", json={"name": "New name"}).status_code == 200
+    assert "Dr. Levi\nMy edit." in (library.copies / "New name.txt").read_text()
+    engine.error, engine.go = None, threading.Semaphore(0)
+    assert web.post(f"/api/files/{id}/again").status_code == 200
+    f = finished(web, engine, id)
+    assert f["note"] == "" and [x["text"] for x in Library(library.root).lines(id)] == LINES
+
+
+def test_a_first_transcription_that_cannot_be_saved_has_failed(web, engine, monkeypatch):
+    """Not to be taken for a retry: there is no earlier transcript."""
+    id = send(web)
+    engine.go.release()
+    until(lambda: web.get(f"/api/files/{id}").json()["segments"])
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("murmur.library.os.fsync", full)
+    for _ in LINES:
+        engine.go.release()
+    f = until(lambda: (f := status(web, id))["status"] == "error" and f)
+    assert f["note"] == "" and "disk is full" in f["stage"]
+
+
+def test_a_second_failure_keeps_what_the_first_one_left(web, engine, library):
+    id = library.add("a", "a", audio="audio.mp3", status="error", stage="First.")["id"]
+    (library.data / id / "audio.mp3").write_bytes(b"x")
+    library.save_lines(library.files[id], [{"start": 0.0, "end": 9.0, "text": "Half of it."}])
+    engine.error = MemoryError()
+    assert web.post(f"/api/files/{id}/again").status_code == 200
+    f = until(lambda: "memory" in (f := web.get(f"/api/files/{id}").json())["stage"] and f)
+    assert f["status"] == "error" and [x["text"] for x in f["segments"]] == ["Half of it."]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix signals")

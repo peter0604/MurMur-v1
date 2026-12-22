@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import uvicorn
 
+from murmur.engine.audio import AudioError
 from murmur.jobs import Jobs
 from murmur.server import create_app
 from test_audio import make, tone
@@ -26,6 +27,8 @@ class Slow:
         pass
 
     def transcribe(self, path, *, restore, speakers, terms, resume, progress, partial, check):
+        if path.stat().st_size < 10:
+            raise AudioError("This is not a recording.")
         lines = list(resume["segments"]) if resume else []
         progress("Preparing audio", 0.5)
         for i in range(len(lines), len(SAID)):
@@ -58,6 +61,7 @@ def test_page(library, tmp_path):
     make(tmp_path / "Week 1 part 1.wav", tone(12, rate=16000), rate=16000)
     shutil.copy(tmp_path / "Week 1 part 1.wav", tmp_path / "Week 1 part 2.wav")
     shutil.copy(tmp_path / "Week 1 part 1.wav", tmp_path / "<img src=x onerror=alert(1)>.wav")
+    (tmp_path / "broken.wav").write_bytes(b"x")
     env = {**os.environ, "SHOTS": os.environ.get("SHOTS", "")}
     r = subprocess.run(["node", HERE / "page.js", f"http://127.0.0.1:{port}/", tmp_path, library.root], capture_output=True, text=True, timeout=100, env=env)
     print(r.stdout, r.stderr)

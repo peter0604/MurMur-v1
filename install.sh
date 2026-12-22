@@ -47,7 +47,7 @@ main() {
   mkdir "$HOME_DIR/code.new"
   fetch "https://github.com/$REPO/archive/$REF.tar.gz" "$HOME_DIR/code.new/all.tar.gz" ||
     stop "Could not download Murmur. Check your internet and run this again."
-  tar xzf "$HOME_DIR/code.new/all.tar.gz" --strip-components 1 -C "$HOME_DIR/code.new"
+  tar xzf "$HOME_DIR/code.new/all.tar.gz" --strip-components 1 -C "$HOME_DIR/code.new" 2>/dev/null || stop "The download is damaged. Run this again."
   rm "$HOME_DIR/code.new/all.tar.gz"
   [ -f "$HOME_DIR/code.new/uv.lock" ] || stop "The download is not complete. Run this again."
 
